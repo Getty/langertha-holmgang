@@ -1,0 +1,17 @@
+---
+class: standard
+created: 2026-12-01T02:14:06Z
+id: 86
+priority: low
+status: backlog
+tags:
+- cleanup
+- tests
+title: 'Tests: fresh/sh/t helpers and PERL_HASH_SEED child runs; unused imports and
+  Path::Tiny bypass'
+updated: 2026-12-01T04:58:52Z
+---
+
+sub fresh (state = clone(start)) is identical 22 times in t/sim/*.t; sub sh (run_command wrapper with wantarray) 31 times with varying host/return tuple; sub t four times (kueche, roost, schichtfehler, sehen); the child-perl run under different PERL_HASH_SEED three times (t/haystack.t:84-95, t/dsl/loader.t:214-227, t/dsl/export.t:226-235) plus t/cli/lint.t:65. Unused: t/cli/{batch,images,report,seed}.t import path from Path::Tiny but only call Path::Tiny->tempdir; t/report/merge.t:6 and t/sim/helm.t:8 load JSON::MaybeXS () without any JSON reference. Test code bypassing Path::Tiny: t/no_private_suite_ids.t:21-22,54 (File::Find, File::Spec, bare open), t/haystack.t:18/70 (File::Spec), t/booleans.t:27 and t/yaml_flow_colon.t:21 (the same bare-open cpanfile parser twice), t/sim/routeros.t:13 Storable::dclone although TestSim::clone exists (different semantics from the JSON copy: rerun the test). Frees File::Find, File::Spec, Storable as test prereqs.
+
+mostly done in 325955e (Holmgang::Child, unused test imports, Path::Tiny instead of File::Find/File::Spec, TestSim::clone instead of dclone, test prereqs dropped). Left open: fresh/sh/t helpers (28, 31, 4 definitions close over per-file state; a shared version needs a factory taking references) and the pipe-open child run in t/haystack.t (open3 would merge stderr).
