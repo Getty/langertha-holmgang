@@ -1,0 +1,15 @@
+---
+class: standard
+created: 2026-12-01T02:14:11Z
+id: 87
+priority: low
+status: backlog
+tags:
+- decision
+- cpanfile
+title: 'Decision: keep declaring core modules in the cpanfile? File::ShareDir? (ADR
+  0005, 0009, 0010)'
+updated: 2026-12-01T02:14:11Z
+---
+
+Audit shows 23 runtime and 6 test modules in the cpanfile are core at perl 5.036. Declaring them is deliberate here (commits 68f0b54, b93d269; ADR 0005 Compress::Zlib core, ADR 0009 Getopt::Long joins the cpanfile; release-manager brief every dep declared), unlike langertha core where the JSON::PP line was dropped. Default: keep as is. File::ShareDir: ADR 0010 makes it a runtime requirement so the documented lookup works; the code only mentions it in POD (Holmgang.pm:748/750, Loader.pm:931, Sandbox/Docker.pm:67); it also arrives transitively via Future::AsyncAwait. Keep unless ADR 0010 changes. JSON::PP stays a real dependency here: Kubernetes.pm and Docker.pm need indent_length(4), which JSON::XS lacks, and JSON::MaybeXS may pick JSON::XS.
