@@ -1,0 +1,14 @@
+---
+class: standard
+created: 2026-12-01T18:25:20Z
+id: 89
+priority: low
+status: backlog
+tags:
+- docs
+title: Name context_window among the variant settings in CONTEXT.md and holmgang-core
+  skill
+updated: 2026-12-01T18:25:20Z
+---
+
+CONTEXT.md Variant row and the holmgang-core SKILL list the retry settings but not the mock-only context_window (k80). bin/holmgang POD and ADRs 0005/0009 cover it.
