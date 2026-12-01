@@ -81,7 +81,7 @@ has variant => (
 Optional, default C<{}>. The variant's settings as C<chat_f> options
 (C<max_tokens>, C<temperature>, C<reasoning_effort>, C<chat_template_kwargs>
 ...). They are added to every turn and win over the turn's own options of the
-same name, as cai-platform's variant C<max_tokens> beats the case's. A plain
+same name, so a variant's C<max_tokens> beats the case's. A plain
 HashRef, passed through unchecked: this is the wire-level form. The named
 and checked settings of a variant go through L</for_variant>, which builds
 this HashRef from them.
@@ -171,7 +171,8 @@ sub BUILD {
 #### Variants
 
 # The settings a variant may name, in the order a message lists them.
-my @VARIANT_KEYS = qw( enable_thinking reasoning_effort max_tokens temperature deadline retries retry_delay retry_delay_max );
+my @VARIANT_KEYS = qw( enable_thinking reasoning_effort max_tokens temperature deadline retries retry_delay retry_delay_max
+  context_window );
 my %VARIANT_KEY  = map { $_ => 1 } @VARIANT_KEYS;
 
 # Langertha's reasoning_effort values (Langertha::Role::Chat)
@@ -185,7 +186,7 @@ sub variant_keys { @VARIANT_KEYS }
 
 The settings a variant may name: C<enable_thinking>, C<reasoning_effort>,
 C<max_tokens>, C<temperature>, C<deadline>, C<retries>, C<retry_delay>,
-C<retry_delay_max>.
+C<retry_delay_max>, C<context_window>.
 
 =cut
 
@@ -197,7 +198,7 @@ sub check_variant {
   for my $k ( sort keys %$settings ) {
     my $x = $settings->{$k};
     $no->( 'variant.'.$k => 'unknown setting (known: '.join( ', ', @VARIANT_KEYS ).')' ) unless $VARIANT_KEY{$k};
-    # an empty value names nothing (cai-platform check_variant)
+    # an empty value names nothing
     next if !defined $x || ( !ref $x && !length $x );
     if ( $k eq 'enable_thinking' ) {
       my $on = JSON::MaybeXS::is_bool($x) ? ( $x ? 1 : 0 )
@@ -226,6 +227,10 @@ sub check_variant {
       $no->( 'variant.retries' => 'a whole number from 0 to 1000000, or endless' ) unless _retries_ok($x);
       $v{$k} = $x eq 'endless' ? 'endless' : 0 + $x;
     }
+    elsif ( $k eq 'context_window' ) {
+      $no->( 'variant.context_window' => 'tokens, a whole number from 1 to 9999999' ) unless !ref $x && $x =~ /\A[1-9][0-9]{0,6}\z/;
+      $v{$k} = 0 + $x;
+    }
     elsif ( $k eq 'retry_delay' || $k eq 'retry_delay_max' ) {
       $no->( 'variant.'.$k => 'seconds, a number from 0 to 86400' ) unless _seconds_ok($x);
       $v{$k} = 0 + $x;
@@ -247,6 +252,9 @@ sub check_variant {
     if exists $v{reasoning_effort} && !$takes->('reasoning_effort');
   $no->( 'variant.enable_thinking' => $of.' speaks no OpenAI-compatible wire, so chat_template_kwargs has no place' )
     if exists $v{enable_thinking} && !( $engine->can('does') && $engine->does('Langertha::Role::OpenAICompatible') );
+  # a real target's window is the server's; only the mock emulates one (k80)
+  $no->( 'variant.context_window' => $of.' is no mock target; a real target\'s context window is its server\'s' )
+    if exists $v{context_window} && !$engine->isa('Langertha::Engine::Virtual');
   $no->( 'variant.deadline' => $of.' runs on no event loop (IO::Async and Net::Async::HTTP), so a deadline cannot cut a request' )
     if exists $v{deadline} && !( $engine->can('async_loop') && $engine->async_loop );
   return \%v;
@@ -258,7 +266,7 @@ sub check_variant {
   my $settings = Langertha::Holmgang::Target->check_variant( \%settings, $engine );
 
 Checks the settings of a variant and returns them normalised. A variant names
-only these, each checked (cai-platform C<ModelTester::check_variant>):
+only these, each checked:
 
 =over
 
@@ -285,6 +293,13 @@ without it 2).
 pause and the longest one (L</retry_delay>, L</retry_delay_max>; without them
 10 and 300).
 
+=item * C<context_window> -- tokens, a whole number from 1 to 9999999: the
+context window of a B<mock> target. It is no request option: whoever builds
+the engine for the variant builds the window into it
+(L<Langertha::Holmgang::Runner/mock_engine>, which L<Langertha::Holmgang::Batch>
+hands the variant's settings), and L</for_variant> leaves it out of
+L</variant>.
+
 =back
 
 An empty value names nothing and is left out. With an C<$engine> the settings
@@ -292,7 +307,9 @@ are also checked against it: C<temperature> and C<reasoning_effort> only where
 it C<supports> them (Langertha would drop them with a warning, and the report
 would name a setting that never went out), C<enable_thinking> only on an
 engine with L<Langertha::Role::OpenAICompatible>, C<deadline> only on an
-engine with an event loop. Throws a L<Langertha::Holmgang::Error> on the field
+engine with an event loop, C<context_window> only on a
+L<Langertha::Engine::Virtual> (the mock; a real target's window is its
+server's). Throws a L<Langertha::Holmgang::Error> on the field
 C<variant.E<lt>keyE<gt>>.
 
 =cut
@@ -358,9 +375,9 @@ my $NO_VISION_RE = qr{
   | not \s+ a \s+ multimodal \s+ model
 }xi;
 
-# The request exceeds the context window -- cai-platform's $CONTEXT_RE
-# (Eval::Runner, af7561a5), unchanged: OpenAI, vLLM, llama.cpp, SGLang, TGI,
-# LiteLLM, Ollama, Anthropic, and the generic "context window" phrasing.
+# The request exceeds the context window: the phrasings of OpenAI, vLLM,
+# llama.cpp, SGLang, TGI, LiteLLM, Ollama, Anthropic, and the generic
+# "context window" one.
 my $CONTEXT_RE = qr{
     context_length_exceeded | exceed_context_size | ContextWindowExceeded
   | maximum \s+ context \s+ length | maximum \s+ model \s+ length | max_model_len
@@ -401,7 +418,7 @@ available context size"), SGLang ("longer than the model's context length"),
 TGI ("C<inputs> tokens + C<max_new_tokens> must be <= N"), LiteLLM
 (C<ContextWindowExceededError>), Ollama ("input length exceeds the context
 length"), Anthropic ("prompt is too long"), and "context window exceeded" /
-"is too small". The expression is cai-platform's C<$CONTEXT_RE> unchanged.
+"is too small".
 
 =item * C<error> -- everything else, an empty text included: a 500 without a
 hint, a timeout, a refused connection, a croak before the request.
@@ -433,7 +450,7 @@ sub _strip_location { my ( $class, $text ) = @_; return $text =~ s/$LOCATION\.?/
 sub scrub {
   my ( $self, $text ) = @_;
   return $text unless defined $text;
-  # the engine's own key, of whatever shape (cai-platform ModelTester::scrub)
+  # the engine's own key, of whatever shape
   if ( ref $self ) {
     my $engine = $self->engine;
     my $key = $engine->can('api_key') ? eval { $engine->api_key } : undef;
