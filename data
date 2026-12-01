@@ -1,0 +1,15 @@
+---
+class: standard
+created: 2026-12-01T05:45:13Z
+id: 88
+priority: low
+status: backlog
+tags:
+- docs
+- tests
+title: 'Docs and test leftovers after the cleanup: retry reasoning, suite-root split,
+  Sandbox::Docker test, class resolvers'
+updated: 2026-12-01T05:45:13Z
+---
+
+Open after the review: (1) nothing in the repo says why the retry settings (retries, retry_delay, retry_delay_max) were added: ADR 0005 amendment carries no card id and no rationale, the decision-maker has to supply it; (2) t/no_private_suite_ids.t:70 splits suite roots at : instead of the path separator the Loader uses since 1a95849; (3) Sandbox::Docker has no test that runs without a container (a stand-in runtime script covers available and run), and the CLI --sandbox branch has no test; (4) none of the *_class resolvers in CLI.pm (loader_class ... sandbox_class), Batch.pm, Evaluation.pm has POD, the house rules do not ask for it; (5) README and Holmgang.pm do not describe retries or variant settings, only Target.pm POD does; (6) six redundant sub-body require Sim::Linux::Calendar in Sim/Linux.pm; (7) ADR 0010 vs File::ShareDir::Install as configure requirement: dist.ini/cpanfile do not mention it.
