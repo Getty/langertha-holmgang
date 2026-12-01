@@ -1,0 +1,18 @@
+---
+class: standard
+completed: 2026-12-01T04:58:42Z
+created: 2026-12-01T02:13:56Z
+id: 84
+priority: low
+started: 2026-12-01T04:58:42Z
+status: done
+tags:
+- cleanup
+- sim
+title: 'Sim: dead private subs and 35 sub-body requires in the simulators'
+updated: 2026-12-01T04:58:47Z
+---
+
+Sim/Linux.pm dead private subs (no caller in lib bin t share): _dest (1564), _dirname (6080), _basename (6086), _hashsum (6096, with two requires); the dispatch table uses inline subs and _md5sum/_digest instead. They arrived with the port 64162ae. Sub-body requires of hard deps: Sim/Linux.pm 30 (POSIX x12, Time::Local x7, Digest::MD5 x4, Digest::SHA x2, MIME::Base64, IO::Uncompress::Gunzip, Encode x2 at 3256/3268 and JSON::MaybeXS at 3383, both already loaded by use at the top), plus Monitoring.pm:576,590, Storage.pm:619, Pki.pm:674, MariaDB.pm:462. Only the load time changes. DO NOT touch require Langertha::Holmgang::Sim::Linux in the Parts: they break a load cycle on purpose (POD Linux.pm:590-602).
+
+done in 325955e
