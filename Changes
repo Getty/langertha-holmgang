@@ -3,13 +3,13 @@ Revision history for Langertha-Holmgang
 {{$NEXT}}
   - Retry: a turn that fails for a passing reason (429, 502, 503, 504, a
     refused, reset or closed connection) is sent again, by default twice,
-    after 10 and 20 seconds. It is never sent again when the error names a
-    broken GPU (CUDA, out of memory, device lost, HIP/ROCm) or when the
-    variant's deadline cut it. The variant settings retries=N (0 to
-    1000000, or endless; 0 = off), retry_delay=S and retry_delay_max=S
-    (first and longest pause, default 10 and 300 s) change that. Without an
-    event loop the pause is skipped. A turn that was asked again carries
-    retries in the report.
+    after 10 and 20 seconds. The variant settings retries=N (0 to 1000000,
+    or endless; 0 = off), retry_delay=S and retry_delay_max=S (first and
+    longest pause, default 10 and 300 s) set how often and how long. It is
+    never sent again when the error names a broken GPU (CUDA, out of
+    memory, device lost, HIP/ROCm) or when the variant's deadline cut it.
+    Without an event loop the pause is skipped. A turn that was asked again
+    carries retries in the report
   - Loader->list and Loader->locate split search directories as PATH does:
     at ":", on Windows at ";", so a drive letter no longer cuts a
     directory in two
@@ -24,9 +24,9 @@ Revision history for Langertha-Holmgang
     perl with 32-bit integers draws the same numbers, cases and texts as
     one with 64-bit integers; there every draw was 4294967295 and every
     seed gave the same suite
-  - Shell filters: awk prints a whole number above 2**31 - 1 with all its
-    digits on a perl with 32-bit integers too; there a sum wrapped into the
-    negative
+  - Shell filters: awk prints a calculated whole number above 2**31 - 1
+    with all its digits on a perl with 32-bit integers too; there a sum
+    wrapped into the negative
   - Report->read, and with it holmgang report, refuses a directory with
     "Is a directory" on every system; some systems read it as a broken
     report, others answered "Permission denied"

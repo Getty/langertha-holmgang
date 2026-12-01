@@ -130,7 +130,7 @@ case or the simulator, never lint.
 
 - Any Langertha engine is a target; variants map to engine settings (thinking via
   `chat_template_kwargs.enable_thinking`, `reasoning_effort`, `max_tokens`, temperature,
-  deadline).
+  deadline, and the retry of a passing failure (`retries`, `retry_delay`, `retry_delay_max`)).
 - Mocks are `Langertha::Engine::Virtual` (`script`, or `rules` with `answer`/`tool`/`after`
   from `Langertha::Virtual::Rules`) — the replay mock and the text-only mock of lint too.
 - Tokens per turn from `Langertha::Usage`: `input_tokens`, `output_tokens`,
