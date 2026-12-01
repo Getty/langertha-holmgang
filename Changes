@@ -3,41 +3,41 @@ Revision history for Langertha-Holmgang
 {{$NEXT}}
   - Retry: a turn that fails for a passing reason (429, 502, 503, 504, a
     refused, reset or closed connection) is sent again, by default twice,
-    after 10 and 20 seconds; never when the error names a broken GPU (CUDA,
-    out of memory, device lost, HIP/ROCm), never on the variant's deadline.
-    Variant settings retries=N (0 to 1000000, endless, 0 = off),
-    retry_delay=S and retry_delay_max=S (first and longest pause, default 10
-    and 300 s); each turn that was asked again carries retries in the report.
+    after 10 and 20 seconds. It is never sent again when the error names a
+    broken GPU (CUDA, out of memory, device lost, HIP/ROCm) or when the
+    variant's deadline cut it. The variant settings retries=N (0 to
+    1000000, or endless; 0 = off), retry_delay=S and retry_delay_max=S
+    (first and longest pause, default 10 and 300 s) change that. Without an
+    event loop the pause is skipped. A turn that was asked again carries
+    retries in the report.
   - Loader->list and Loader->locate split search directories as PATH does:
     at ":", on Windows at ";", so a drive letter no longer cuts a
     directory in two
   - Needs YAML::XS 0.77: an older libyaml refused a ":" in a plain scalar
     inside a flow collection, such as an IPv6 address in { ... }, and the
     case did not load
+  - Needs perl 5.36 and JSON::MaybeXS 1.004006: a YAML true/false in a case
+    and a Perl !!1/!!0 in a suite.pl are booleans only where the perl tells
+    them from the text "1" and "". On older perls a case with a boolean
+    argument in its solution failed lint and did not load
   - Random and Haystack keep every intermediate value below 2**32, so a
     perl with 32-bit integers draws the same numbers, cases and texts as
     one with 64-bit integers; there every draw was 4294967295 and every
     seed gave the same suite
-  - Shell filters: awk prints a whole number above 2**31 - 1 that a
-    calculation yields with all its digits on a perl with 32-bit integers
-    too; there a sum wrapped into the negative
+  - Shell filters: awk prints a whole number above 2**31 - 1 with all its
+    digits on a perl with 32-bit integers too; there a sum wrapped into the
+    negative
   - Report->read, and with it holmgang report, refuses a directory with
     "Is a directory" on every system; some systems read it as a broken
     report, others answered "Permission denied"
-  - Needs perl 5.36 and JSON::MaybeXS 1.004006: a YAML true/false in a case
-    and a Perl !!1/!!0 in a suite.pl are booleans only where
-    builtin::is_bool tells them from the text "1" and "". On older perls a
-    case with a boolean argument in its solution failed lint and did not
-    load
   - holmgang run --sandbox builds its sandbox through CLI->sandbox_class,
     which a subclass can override like the other classes of the command
     line
-  - File::Temp is no longer a prerequisite; the tests no longer need
-    File::Find, File::Spec and Storable
-  - Cleanup without a change in behaviour: unused imports and four dead
-    helpers of Sim::Linux removed, modules loaded at the top of the file
-    instead of inside subs, World->clone and Sim::Linux::clone_state as the
-    only deep copies
+  - File::Temp is no longer a prerequisite
+  - Cleanup without a change in behaviour: unused imports, four dead
+    helpers of Sim::Linux and the private boolean check removed, modules
+    loaded at the top of the file instead of inside subs, World->clone and
+    Sim::Linux::clone_state as the only deep copies
 
 0.002     2026-11-19 18:21:03Z
   - cpanfile declares the core modules the code loads but did not list:
