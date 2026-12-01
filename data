@@ -1,0 +1,17 @@
+---
+class: standard
+created: 2026-12-01T02:14:01Z
+id: 85
+priority: low
+status: backlog
+tags:
+- cleanup
+- sim
+- decision
+title: 'Sim parts: _lx / _L / _text helper copies (design decision)'
+updated: 2026-12-01T04:58:57Z
+---
+
+_lx is copied in Backup:63, Dns:65, Postfix:50, Storage:69; _L means load Linux and return the class name in Docker:104, Nginx:69, Pki:72 but call a Linux function by name in Backup:64 and Storage:70 (_L is also not snake_case); a _text forwarder to Linux::_file_text exists five times (Dns, Docker, Pki, Postfix, Monitoring:66). NOT neutral: MariaDB:155 and Redis:141 have their own reduced _file_text without symlink, .. and append handling. Decide whether MariaDB and Redis keep it before merging.
+
+not done: only the byte-identical _text forwarders (Dns, Postfix) could be merged and that needs a shared home for part helpers, the open design decision. Also MariaDB/Redis keep their own _file_text; _L is not snake_case. Leftovers found in review: six redundant sub-body require Sim::Linux::Calendar in Sim/Linux.pm; t/no_private_suite_ids.t splits suite roots at : instead of the path separator used by the Loader since k75; Sandbox::Docker has no test that runs without a container; CLI->sandbox_class has no POD.
