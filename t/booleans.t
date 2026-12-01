@@ -12,6 +12,7 @@ use warnings;
 use FindBin;
 use Test::More;
 use JSON::MaybeXS ();
+use Path::Tiny qw( path );
 use YAML::XS ();
 
 my $y = YAML::XS::Load("t: true\nf: false\n");
@@ -22,11 +23,9 @@ ok( JSON::MaybeXS::is_bool( !!0 ), 'Perl !!0 is a boolean' );
 ok( !grep( { JSON::MaybeXS::is_bool($_) } 1, 0, '1', '', 'true', 'false' ), '... 1, 0, "1", "", "true", "false" are not' );
 
 SKIP: {
-  my $cpanfile = "$FindBin::Bin/../cpanfile";
-  skip 'no cpanfile next to t/', 2 unless -f $cpanfile;
-  open my $fh, '<', $cpanfile or die 'cannot read '.$cpanfile.': '.$!;
-  my $text = do { local $/; <$fh> };
-  my %floor = $text =~ /^requires\s+'([^']+)',\s+'([0-9.]+)';/mg;
+  my $cpanfile = path( $FindBin::Bin, '..', 'cpanfile' );
+  skip 'no cpanfile next to t/', 2 unless $cpanfile->is_file;
+  my %floor = $cpanfile->slurp_raw =~ /^requires\s+'([^']+)',\s+'([0-9.]+)';/mg;
   cmp_ok( $floor{perl} // 0, '>=', 5.036, 'cpanfile: perl 5.036 or later (builtin::is_bool)' );
   cmp_ok( $floor{'JSON::MaybeXS'} // 0, '>=', 1.004006, 'cpanfile: JSON::MaybeXS 1.004006 or later (is_bool on core booleans)' );
 }

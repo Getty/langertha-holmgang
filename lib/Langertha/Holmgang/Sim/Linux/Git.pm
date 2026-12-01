@@ -64,7 +64,7 @@ our @GAPS;
 our $CWD;
 
 my $J = JSON::MaybeXS->new( canonical => 1, utf8 => 1 );
-sub _clone { my $j = JSON::MaybeXS->new( canonical => 1 ); return $j->decode( $j->encode( $_[0] ) ) }
+sub _clone { require Langertha::Holmgang::Sim::Linux; return Langertha::Holmgang::Sim::Linux::clone_state( $_[0] ) }
 
 my @DAY = qw( Thu Fri Sat Sun Mon Tue Wed );
 

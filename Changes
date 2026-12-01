@@ -29,6 +29,15 @@ Revision history for Langertha-Holmgang
     builtin::is_bool tells them from the text "1" and "". On older perls a
     case with a boolean argument in its solution failed lint and did not
     load
+  - holmgang run --sandbox builds its sandbox through CLI->sandbox_class,
+    which a subclass can override like the other classes of the command
+    line
+  - File::Temp is no longer a prerequisite; the tests no longer need
+    File::Find, File::Spec and Storable
+  - Cleanup without a change in behaviour: unused imports and four dead
+    helpers of Sim::Linux removed, modules loaded at the top of the file
+    instead of inside subs, World->clone and Sim::Linux::clone_state as the
+    only deep copies
 
 0.002     2026-11-19 18:21:03Z
   - cpanfile declares the core modules the code loads but did not list:

@@ -11,10 +11,11 @@ use JSON::MaybeXS ();
 use Langertha::Engine::Virtual;
 use Langertha::Holmgang::Error;
 use Langertha::Holmgang::Grader;
+use Langertha::Holmgang::Simulators;
 use Langertha::Holmgang::Target;
+use Langertha::Holmgang::World;
 use Langertha::Virtual::Rules qw( answer tool );
 use Moose::Util ();
-use Scalar::Util qw( blessed );
 use Time::HiRes ();
 
 our $VERSION = '0.003';
@@ -120,7 +121,6 @@ C<sandbox> how many programs ran for real. L</lint_mock_runs> never uses it.
 sub _build_grader {
   my ( $self ) = @_;
   return Langertha::Holmgang::Grader->new unless $self->has_sandbox && $self->sandbox;
-  require Langertha::Holmgang::Simulators;
   return Langertha::Holmgang::Grader->new( simulators => Langertha::Holmgang::Simulators->new( sandbox => $self->sandbox ) );
 }
 
@@ -134,7 +134,7 @@ registry also runs the world's calls.
 sub _ms { int( 1000 * $_[0] + 0.5 ) }
 
 # a deep copy as plain data (wire bodies may carry JSON booleans and shared refs)
-sub _plain { $JSON->decode( $JSON->encode( $_[0] ) ) }
+sub _plain { Langertha::Holmgang::World->clone( $_[0] ) }
 
 async sub run_case_f {
   my ( $self, $case, %o ) = @_;

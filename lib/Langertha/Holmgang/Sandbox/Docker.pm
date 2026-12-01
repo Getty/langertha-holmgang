@@ -6,8 +6,8 @@ use namespace::autoclean;
 use Archive::Tar ();
 use Archive::Tar::Constant ();
 use Carp qw( croak );
-use File::Temp ();
 use JSON::MaybeXS ();
+use Path::Tiny ();
 use POSIX ();
 use Time::HiRes ();
 
@@ -299,10 +299,10 @@ sub run {
   $tar->add_data( '.hg/stdin',  _bytes( $a{stdin} ), { mode => 0600 } );
   $tar->add_data( '.hg/driver', $DRIVER, { mode => 0600 } );
 
-  my $in  = File::Temp->new( TEMPLATE => 'holmgang-sandbox-in-XXXXXX',  TMPDIR => 1 );
-  my $out = File::Temp->new( TEMPLATE => 'holmgang-sandbox-out-XXXXXX', TMPDIR => 1 );
-  my $err = File::Temp->new( TEMPLATE => 'holmgang-sandbox-err-XXXXXX', TMPDIR => 1 );
-  $tar->write( $in->filename ) or return ( undef, 'the input archive did not write: '.( $tar->error // '' ) );
+  my $in  = Path::Tiny->tempfile( TEMPLATE => 'holmgang-sandbox-in-XXXXXX' );
+  my $out = Path::Tiny->tempfile( TEMPLATE => 'holmgang-sandbox-out-XXXXXX' );
+  my $err = Path::Tiny->tempfile( TEMPLATE => 'holmgang-sandbox-err-XXXXXX' );
+  $tar->write( $in->stringify ) or return ( undef, 'the input archive did not write: '.( $tar->error // '' ) );
 
   ( my $host = $job{host} ) =~ s/[^A-Za-z0-9.-]/-/g;
   $host = 'localhost' unless $host =~ /\A[A-Za-z0-9]/;
@@ -318,9 +318,9 @@ sub run {
   my $pid = fork;
   return ( undef, 'fork failed: '.$! ) unless defined $pid;
   if ( !$pid ) {
-    open STDIN,  '<', $in->filename  or POSIX::_exit(125);
-    open STDOUT, '>', $out->filename or POSIX::_exit(125);
-    open STDERR, '>', $err->filename or POSIX::_exit(125);
+    open STDIN,  '<', $in->stringify  or POSIX::_exit(125);
+    open STDOUT, '>', $out->stringify or POSIX::_exit(125);
+    open STDERR, '>', $err->stringify or POSIX::_exit(125);
     exec { $cmd[0] } @cmd or POSIX::_exit(127);
   }
   my $status;
@@ -340,13 +340,14 @@ sub run {
   }
   my $ms = int( 1000 * ( Time::HiRes::time() - $t0 ) + 0.5 );
   if ( $status ) {
-    my $why = do { local $/; open my $h, '<', $err->filename; scalar <$h> } // '';
+    # a reason that cannot be read stays empty: the failure itself is what the caller needs
+    my $why = eval { $err->slurp_raw } // '';
     $why =~ s/\s+/ /g;
     return ( undef, 'the container failed ('.( $status >> 8 ).'): '.substr( $why, 0, 300 ) );
   }
 
   my $back = Archive::Tar->new;
-  $back->read( $out->filename ) or return ( undef, 'the result archive did not read: '.( $back->error // '' ) );
+  $back->read( $out->stringify ) or return ( undef, 'the result archive did not read: '.( $back->error // '' ) );
   my %got = map { ( '/'.( $_->full_path =~ s{\A/+}{}r ) => $_ ) } $back->get_files;
   my $res = $got{'/.hg/result'} or return ( undef, 'the container gave no result' );
   my %r = _unjob( $res->get_content // '' );
@@ -417,18 +418,18 @@ that is not UTF-8 comes back as bytes.
 
 sub available {
   my ( $self ) = @_;
-  my $out = File::Temp->new;
+  my $out = Path::Tiny->tempfile;
   my $pid = fork;
   return ( 0, 'fork failed: '.$! ) unless defined $pid;
   if ( !$pid ) {
     open STDIN,  '<', '/dev/null';
-    open STDOUT, '>', $out->filename;
+    open STDOUT, '>', $out->stringify;
     open STDERR, '>&', \*STDOUT;
     exec { $self->docker->[0] } @{ $self->docker }, 'image', 'inspect', '--format', '{{.Id}}', $self->image
       or POSIX::_exit(127);
   }
   waitpid $pid, 0;
-  my $text = do { local $/; open my $h, '<', $out->filename; scalar <$h> } // '';
+  my $text = eval { $out->slurp_raw } // '';
   $text =~ s/\s+\z//;
   return ( 1, $text ) unless $?;
   return ( 0, $? >> 8 == 127 ? $self->docker->[0].' is not installed' : 'the image '.$self->image.' is not there: '.substr( $text =~ s/\s+/ /gr, 0, 200 ) );

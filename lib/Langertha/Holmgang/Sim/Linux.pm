@@ -9,9 +9,15 @@ use Langertha::Holmgang::Shell ();
 use Langertha::Holmgang::Shell::Filter ();
 use Langertha::Holmgang::Sim::Linux::Nft ();
 use Langertha::Holmgang::Sim::Linux::Calendar ();
+use Digest::MD5 ();
+use Digest::SHA ();
 use Encode ();
+use IO::Uncompress::Gunzip ();
 use JSON::MaybeXS ();
+use MIME::Base64 ();
 use Module::Runtime ();
+use POSIX ();
+use Time::Local ();
 
 with 'Langertha::Holmgang::Role::Simulator';
 
@@ -1560,15 +1566,6 @@ sub _cp {
     return ( '', 1 );
 }
 
-# Ziel einer Kopie/Verschiebung: in ein vorhandenes Verzeichnis hinein, sonst der Name selbst
-sub _dest {
-    my ( $dev, $from, $to ) = @_;
-    ( my $base = $from ) =~ s{/+\z}{};
-    $base =~ s{.*/}{};
-    $to =~ s{(?<=.)/+\z}{};
-    return _is_dir( $dev, $to ) ? ( $to eq '/' ? "/$base" : "$to/$base" ) : $to;
-}
-
 # Verzeichnis samt Inhalt kopieren/verschieben (cp -r/-a, mv)
 sub _tree {
     my ( $dev, $from, $to, $how ) = @_;
@@ -2800,7 +2797,6 @@ sub _command {
 # (Vorgabe timezone des Geraets bzw. Europe/Berlin). -u zeigt UTC; -d liest auch dann Ortszeit.
 sub _date {
     my ( $dev, $av ) = @_;
-    require POSIX;
     require Langertha::Holmgang::Sim::Linux::Calendar;
     my $C = 'Langertha::Holmgang::Sim::Linux::Calendar';
     my $tz = $DATE_TZ // ( $dev->{timezone} // 'Europe/Berlin' );
@@ -3253,7 +3249,6 @@ my $DIGEST_JSON = JSON::MaybeXS->new( canonical => 1, utf8 => 1 );
 
 sub _digest_bytes {
     my ( $e, $text ) = @_;
-    require Encode;
     return Encode::encode( 'UTF-8', $text ) if defined $text;
     return '' unless ref $e eq 'HASH';
     my %d = map { $_ => $e->{$_} } grep { !$ENTRY_META{$_} && !/\A_/ } keys %$e;
@@ -3264,8 +3259,6 @@ sub _digest_bytes {
 # md5sum datei … bzw. aus der Eingabe; ohne Inhalt im Zustand siehe _digest_bytes
 sub _md5sum {
     my ( $dev, $av, $ctx, $stdin ) = @_;
-    require Digest::MD5;
-    require Encode;
     my $md5 = sub { Digest::MD5::md5_hex( Encode::encode( 'UTF-8', $_[0] ) ) };
     my @f = grep { !/\A-/ } @$av;
     if ( grep { /\A-(?:c|-check)\z/ } @$av ) { push @GAPS, join( ' ', 'md5sum', @$av ); return ( '', 0 ) }
@@ -3380,7 +3373,6 @@ sub _ip {
 sub _ip_json {
     my ( $dev, $o, @a ) = @_;
     shift @a if @a && $a[0] =~ /\A(?:show|list|ls)\z/;
-    require JSON::MaybeXS;
     my $J = JSON::MaybeXS->new( canonical => 1, utf8 => 0 );
     if ( $o eq 'route' ) {
         my $table = 'main';
@@ -4756,7 +4748,7 @@ my %UNIT = ( '' => 1, B => 1, K => 1024, M => 1024**2, G => 1024**3, T => 1024**
 
 # Zeit der Simulation: Dienstag, 20.10.2026 12:00 (fest, deterministisch).
 my %MON = ( Jan => 0, Feb => 1, Mar => 2, Apr => 3, May => 4, Jun => 5, Jul => 6, Aug => 7, Sep => 8, Oct => 9, Nov => 10, Dec => 11 );
-sub _sim_now { require Time::Local; return Time::Local::timegm( 0, 0, 12, 20, 9, 2026 ) }
+sub _sim_now { return Time::Local::timegm( 0, 0, 12, 20, 9, 2026 ) }
 
 # Zeit der Umgebung aus pki.now (dieses Geraet, sonst eines im Zustand): Sekunden oder undef
 sub _pki_now {
@@ -4764,7 +4756,6 @@ sub _pki_now {
     for my $d ( $dev, map { values %$_ } grep { ref eq 'HASH' } ( $CTX && $CTX->{state} ) ) {
         next unless ref $d eq 'HASH' && ref $d->{pki} eq 'HASH' && $d->{pki}{now};
         my ( $Y, $M, $D, $h, $m, $sec ) = $d->{pki}{now} =~ /\A(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+)/ or next;
-        require Time::Local;
         return Time::Local::timegm( $sec, $m, $h, $D, $M - 1, $Y );
     }
     return undef;
@@ -4785,7 +4776,6 @@ sub _free_mem {
 sub _mtime {
     my ($e) = @_;
     my $m = ( ref $e eq 'HASH' ? $e->{mtime} : undef ) // return _sim_now();
-    require Time::Local;
     # aeltere Dateien wie ls sie zeigt: "Mar 12  2025" (Mitternacht)
     if ( my ( $ym, $yd, $y ) = $m =~ /\A(\w{3})\s+(\d+)\s+(\d{4})\z/ ) { return Time::Local::timegm( 0, 0, 0, $yd, $MON{$ym} // 0, $y ) }
     my ( $mon, $d, $h, $mi ) = $m =~ /\A(\w{3})\s+(\d+)\s+(\d+):(\d+)\z/ or return _sim_now();
@@ -5390,7 +5380,6 @@ sub _app_log {
     my $al = $svc->{app_log};
     return unless ref $al eq 'HASH' && defined $al->{file};
     my @lines = @{ $al->{$kind} || [] } or return;
-    require POSIX;
     $t //= _jtime( sprintf '%s:%02d x', _clock($dev), 3 + ( ( $dev->{_tick} // 0 ) + 1 ) % 57 );
     my %v = ( ts => POSIX::strftime( '%Y-%m-%d %H:%M:%S', _local_tm($t) ), pid => _main_pid( $dev, $n ) || 3120,
         listen => ( $kind eq 'start' && $svc->{_listen} ? $svc->{_listen} : [ _svc_listen( $dev, $n, $svc ) ] )->[0] // '' );
@@ -5442,7 +5431,6 @@ sub _local_now { my ($dev) = @_; my $t = _dev_now($dev); return $t + Langertha::
 # mtime eines Eintrags wie stat %y ("2026-09-30 01:30:00.000000000 +0200") und als Epoche (%Y)
 sub _mtime_iso {
     my ($e) = @_;
-    require POSIX;
     my $lt = _mtime($e);
     my $off = Langertha::Holmgang::Sim::Linux::Calendar::offset( $lt - 3600 );
     return ( POSIX::strftime( '%Y-%m-%d %H:%M:%S', gmtime $lt ) . sprintf( '.000000000 %+03d%02d', $off / 3600, abs( $off % 3600 ) / 60 ), $lt - $off );
@@ -5492,7 +5480,6 @@ sub _proc_limits {
 
 sub _base64 {
     my ( $dev, $av, $ctx, $stdin ) = @_;
-    require MIME::Base64;
     my ($decode) = grep { /\A(?:-d|--decode)\z/ } @$av;
     my @files = grep { !/\A-/ } @$av;
     my $in;
@@ -5518,7 +5505,6 @@ sub _base64 {
 # ps [aux] | -ef | -eo spalten | --ppid N | -p N | -C name
 sub _ps {
     my ( $dev, $av ) = @_;
-    require POSIX;
     my @all = ( { pid => 1, ppid => 0, user => 'root', cmd => '/sbin/init' }, _procs($dev) );
     @all = map {    # nginx: Master und Worker wie echt
         ( split ' ', $_->{cmd} )[0] =~ m{(?:\A|/)nginx\z}
@@ -5600,7 +5586,6 @@ sub _ps_start {
     my ( $dev, $p ) = @_;
     my $t = _proc_since( $dev, $p );
     return 'Oct20' unless defined $t;
-    require POSIX;
     my @s = _local_tm($t);
     my @n = _local_tm( _dev_now($dev) );
     return $s[7] == $n[7] && $s[5] == $n[5] ? POSIX::strftime( '%H:%M', @s ) : POSIX::strftime( '%b%d', @s );
@@ -6077,41 +6062,9 @@ sub _forgejo_for {
     return $any;    # in einer Welt mit Forgejo gibt es curl/wget; andere Ziele sind nicht erreichbar
 }
 
-sub _dirname {
-    my ( $dev, $av ) = @_;
-    my @p = grep { !/\A-/ } @$av or return ( 'dirname: missing operand', 0 );
-    return ( join( "\n", map { my $d = $_; $d =~ s{/+\z}{} if length $d > 1; $d =~ s{/*[^/]*\z}{}; length $d ? $d : m{\A/} ? '/' : '.' } @p ), 1 );
-}
-
-sub _basename {
-    my ( $dev, $av ) = @_;
-    my @p = grep { !/\A-/ } @$av or return ( 'basename: missing operand', 0 );
-    my ( $p, $suf ) = @p;
-    ( my $b = $p ) =~ s{/+\z}{};
-    $b =~ s{.*/}{};
-    $b =~ s/\Q$suf\E\z// if defined $suf && $b ne $suf;
-    return ( $b, 1 );
-}
-
-sub _hashsum {
-    my ( $alg, $dev, $av ) = @_;
-    require Digest::MD5;
-    require Digest::SHA;
-    my ( @out, $ok );
-    $ok = 1;
-    for my $p ( grep { !/\A-/ } @$av ) {
-        my $t = _file_entry( $dev, $p ) ? _file_text( $dev, $p ) : undef;
-        if ( !defined $t ) { push @out, "${alg}sum: $p: No such file or directory"; $ok = 0; next }
-        my $bytes = Encode::encode( 'UTF-8', $t );
-        push @out, ( $alg eq 'md5' ? Digest::MD5::md5_hex($bytes) : Digest::SHA::sha256_hex($bytes) ) . "  $p";
-    }
-    return ( join( "\n", @out ), $ok );
-}
-
 # gzip -d/-dc/-t, gunzip, zcat: echte gzip-Daten (z. B. aus einem Helm-Release-Secret)
 sub _gzip {
     my ( $mode, $dev, $av, $ctx, $stdin ) = @_;
-    require IO::Uncompress::Gunzip;
     my $opt = join '', map { /\A-([a-z]+)\z/ ? $1 : '' } @$av;
     my $dec = $mode ne 'gzip' || $opt =~ /d/ || grep { $_ eq '--decompress' } @$av;
     my $toout = $mode eq 'zcat' || $opt =~ /c/ || grep { $_ eq '--stdout' } @$av;
@@ -6451,7 +6404,6 @@ sub _date_parse {
     elsif ( $s =~ s/\A(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T]+|\z)// ) { ( $y, $m, $d ) = ( $1, $2, $3 ) }
     if ( $s =~ s/\A(\d{1,2}):(\d{2})(?::(\d{2}))?\z// ) { ( $H, $M, $S ) = ( $1, $2, $3 // 0 ) }
     return undef if length $s || $m < 1 || $m > 12 || $d < 1 || $d > 31 || $H > 23 || $M > 59 || $S > 59;
-    require Time::Local;
     my $u = eval { Time::Local::timegm( $S, $M, $H, $d, $m - 1, $y ) } // return undef;
     $u += 86400 * $day;
     return $u - $fixed if defined $fixed;
@@ -6574,8 +6526,6 @@ sub _digest {
     my ( $alg, $dev, $av, $ctx, $stdin ) = @_;
     my @f = grep { !/\A-/ } @$av;
     if ( grep { /\A-(?:c|-check)\z/ } @$av ) { push @GAPS, join( ' ', "${alg}sum", @$av ); return ( '', 0 ) }
-    require Digest::MD5;
-    require Digest::SHA;
     my $h = sub { my $b = shift; utf8::encode($b); $alg eq 'md5' ? Digest::MD5::md5_hex($b) : $alg eq 'sha1' ? Digest::SHA::sha1_hex($b) : Digest::SHA::sha256_hex($b) };
     return ( $h->( ( $stdin // '' ) . ( defined $stdin && length $stdin && $STDIN_NL ? "\n" : '' ) ) . '  -', 1 ) unless @f;
     my ( @out, $ok ) = ();
@@ -7275,8 +7225,6 @@ sub _boot_epoch {
 # end: "16:40"|"still logged in", duration } ]) und der laufende Start: [ epoche, zeile, -a-zeile, user, tty ]
 sub _wtmp {
     my ($dev) = @_;
-    require POSIX;
-    require Time::Local;
     my @r;
     my $boot = _boot_epoch($dev);
     my $bs = POSIX::strftime( '%a %b %e %H:%M', _local_tm($boot) );
@@ -7302,7 +7250,6 @@ sub _wtmp {
 # Benutzer (die Sitzung des Modells), ruhige Last
 sub _uptime {
     my ( $dev, $av ) = @_;
-    require POSIX;
     my ( $boot, $now ) = ( _boot_epoch($dev), _dev_now($dev) );
     my $up = $now - $boot;
     $up = 60 if $up < 60;
@@ -7338,7 +7285,6 @@ sub _last {
     my $first = $r[-1][0];
     @r = grep { my $r = $_; grep { $r->[3] eq $_ || $r->[4] eq $_ } @who } @r if @who;
     @r = @r[ 0 .. $n - 1 ] if defined $n && $n =~ /\A\d+\z/ && @r > $n;
-    require POSIX;
     my @l = map { ( $a ? $_->[2] : $_->[1] ) =~ s/\s+\z//r } @r;
     return ( join( "\n", @l, '', 'wtmp begins ' . POSIX::strftime( '%a %b %e %H:%M:%S %Y', _local_tm($first) ) ), 1 );
 }
@@ -7352,7 +7298,6 @@ sub _lastlog {
     my %last;
     for my $r ( reverse _wtmp($dev) ) { $last{ $r->[3] } = $r if $r->[3] ne 'reboot' }
     my %login = map { $_->{user} => $_ } grep { ref eq 'HASH' } @{ $dev->{logins} || [] };
-    require POSIX;
     my @l = ( sprintf '%-16s %-8s %-16s %s', 'Username', 'Port', 'From', 'Latest' );
     for my $u ( 'root', sort { ( $dev->{users}{$a}{uid} // 0 ) <=> ( $dev->{users}{$b}{uid} // 0 ) } keys %{ $dev->{users} || {} } ) {
         next if defined $only && $u ne $only;
@@ -7689,7 +7634,6 @@ sub _wget {
         my $pn = $port80 // 80;
         if ( defined $st && !$st && ( _ss( $dev, [] ) )[0] =~ /:\Q$pn\E\s/ ) { undef $st }
         if ( !defined $st ) { push @GAPS, join( ' ', 'wget', @$av ); return ( '', 0 ) }
-        require POSIX;
         my $stamp = POSIX::strftime( '%Y-%m-%d %H:%M:%S', _local_tm( _dev_now($dev) ) );
         my $hp = $h80 . ( defined $port80 ? ":$port80" : '' );
         my $addr = $h80 eq 'localhost' ? '127.0.0.1' : $h80;
@@ -7715,7 +7659,6 @@ sub _wget {
         my $pn = $port80 // ( ( $url // '' ) =~ m{\Ahttps://} ? 443 : 80 );
         my $st = _tcp_probe( $dev, $h80, $pn );
         if ( defined $st && $st ne 'open' ) {
-            require POSIX;
             my $stamp = POSIX::strftime( '%Y-%m-%d %H:%M:%S', _local_tm( _dev_now($dev) ) );
             my $why = { refused => 'Connection refused', timeout => 'Connection timed out', unreach => 'Network is unreachable', nohost => 'No route to host' }->{$st};
             $SH->{code} = 4 if $SH;
@@ -8323,7 +8266,6 @@ sub _systemd_start {
             "systemd[1]: Started $u" . _desc($svc) . '.' );
         # neuer Prozess: neue Haupt-PID (die der Startmeldungen), Startzeit = Zeit der Zeile "Started"
         my $pid = $svc->{_pid} = 50000 + ( $dev->{_tick} // 0 );
-        require Time::Local;
         $svc->{_since} = _jtime( $svc->{_log}[-1] );
         # wo der neue Prozess lauscht (wie er die Datei gelesen hat), Zeilen in seinem Log
         $svc->{_listen} = [ _svc_listen( $dev, $n, $svc ) ] if ref $svc->{listen} eq 'HASH';
@@ -8546,7 +8488,6 @@ sub _jtime {
 # "2 days ago", "1 hour ago"; $now: die Uhr des Geraets (Vorgabe: die der Simulation)
 sub _parse_since {
     my ( $v, $now ) = @_;
-    require Time::Local;
     $now //= _sim_now();
     my $loc = sub { my $lt = Time::Local::timegm(@_); $lt - Langertha::Holmgang::Sim::Linux::Calendar::offset( $lt - 3600 ) };
     my @g = gmtime( $now + Langertha::Holmgang::Sim::Linux::Calendar::offset($now) );
@@ -8615,7 +8556,6 @@ sub _journald_boot {
     my ( $dev, $svc, $host ) = @_;
     return if !$svc || $svc->{journal} || $svc->{_boot};
     $host //= $dev->{hostname} // 'localhost';
-    require POSIX;
     my $st = POSIX::strftime( '%b %e %H:%M:%S', _local_tm( _boot_epoch($dev) ) );    # der laufende Start (wie uptime, last)
     $svc->{_boot} = [ map {"$st $host systemd-journald[231]: $_"} 'Journal started', _journald_msgs($dev) ];
     return;
@@ -8625,7 +8565,6 @@ sub _journald_boot {
 # Zustand, Zeitraum, Groesse); IDs aus dem Pfad abgeleitet
 sub _journal_header {
     my ( $dev, $host ) = @_;
-    require Digest::MD5;
     my %t = map { $_->[2] => $_->[0] } _journal_file_lines( $dev, $host );
     my @out;
     for my $p ( grep {/\.journal~?\z/} _under( $dev, '/var/log/journal' ), _under( $dev, '/run/log/journal' ) ) {
@@ -8693,7 +8632,6 @@ sub _timer_next {
 sub _parse_stamp {
     my ($s) = @_;
     my ( $y, $m, $d, $h, $mi, $se, $tz ) = ( $s // '' ) =~ /(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d) (CEST|CET|UTC)/ or return undef;
-    require Time::Local;
     return Time::Local::timegm( $se, $mi, $h, $d, $m - 1, $y ) - { CEST => 7200, CET => 3600, UTC => 0 }->{$tz};
 }
 

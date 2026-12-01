@@ -91,6 +91,7 @@ sub target_class     { 'Langertha::Holmgang::Target' }
 sub report_class     { 'Langertha::Holmgang::Report' }
 sub evaluation_class { 'Langertha::Holmgang::Evaluation' }
 sub batch_class      { 'Langertha::Holmgang::Batch' }
+sub sandbox_class    { 'Langertha::Holmgang::Sandbox::Docker' }
 
 # the statuses of a result the target gave no answer for (ADR 0006)
 my %NO_ANSWER = map { $_ => 1 } qw( error context_exceeded no_vision );
@@ -454,8 +455,8 @@ sub cmd_run {
   return $self->_usage_error('--sandbox-image needs --sandbox') if defined $o->{'sandbox-image'} && !defined $o->{sandbox};
   if ( defined $o->{sandbox} ) {
     return $self->_usage_error( '--sandbox knows docker and podman, not: '.$o->{sandbox} ) unless $o->{sandbox} =~ /\A(?:docker|podman)\z/;
-    require Langertha::Holmgang::Sandbox::Docker;
-    $sandbox = Langertha::Holmgang::Sandbox::Docker->new( docker => [ $o->{sandbox} ],
+    # loaded only for a run that asks for it
+    $sandbox = use_module( $self->sandbox_class )->new( docker => [ $o->{sandbox} ],
       ( defined $o->{'sandbox-image'} ? ( image => $o->{'sandbox-image'} ) : () ) );
     my ( $there, $id ) = $sandbox->available;
     return $self->_usage_error( '--sandbox: '.$id ) unless $there;

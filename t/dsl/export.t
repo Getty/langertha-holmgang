@@ -21,10 +21,10 @@ use warnings;
 use utf8;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
-use IPC::Open3 ();
 use Path::Tiny qw( path );
 use Test::More;
 
+use Holmgang::Child qw( seeded_perl_child );
 use Holmgang::CLI qw( cli );
 use Langertha::Holmgang::Loader;
 use Langertha::Holmgang::Runner;
@@ -225,13 +225,9 @@ sub tree {
   is_deeply( tree( path($again) ), tree($o), 'a second export: byte for byte the same' );
 
   my $third = $tmp->child('out3');
-  local $ENV{PERL_HASH_SEED}   = 4242;
-  local $ENV{PERL_PERTURB_KEYS} = 2;
   my $code = sprintf( 'Langertha::Holmgang::Loader->new->export( q{%s}, q{%s} )', $dir, "$third" );
-  my $pid = IPC::Open3::open3( my $in, my $rd, undef, $^X, ( map { "-I$_" } @INC ), '-MLangertha::Holmgang::Loader', '-e', $code );
-  my $msg = do { local $/; <$rd> };
-  waitpid $pid, 0;
-  is( $?, 0, 'an export in another process under another hash seed' ) or diag $msg;
+  my ( $status, $msg ) = seeded_perl_child( 4242, ( map { "-I$_" } @INC ), '-MLangertha::Holmgang::Loader', '-e', $code );
+  is( $status, 0, 'an export in another process under another hash seed' ) or diag $msg;
   is_deeply( tree( $third->child('ex-export') ), tree($o), '... byte for byte the same' );
 }
 

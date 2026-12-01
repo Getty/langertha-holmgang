@@ -6,9 +6,9 @@ use warnings;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Test::More;
-use IPC::Open3 ();
 use Path::Tiny qw( path );
 
+use Holmgang::Child qw( perl_child );
 use Holmgang::CLI qw( cli good_suite bad_suite );
 
 my $root = Path::Tiny->tempdir;
@@ -63,11 +63,8 @@ my $root = Path::Tiny->tempdir;
   my $lib  = path( $FindBin::Bin, '..', '..', 'lib' )->realpath;
   my $good = path( $root, 'lint-good' );
   my $run  = sub {
-    my $pid = IPC::Open3::open3( my $in, my $fh, undef, $^X, '-I'.$lib, "$bin", @_ );
-    close $in;
-    my $text = do { local $/; <$fh> };
-    waitpid $pid, 0;
-    return ( $? >> 8, $text );
+    my ( $status, $text ) = perl_child( '-I'.$lib, "$bin", @_ );
+    return ( $status >> 8, $text );
   };
   my ( $code, $text ) = $run->( lint => "$good" );
   is( $code, 0, 'bin/holmgang lint on a good suite: exit 0' ) or diag $text;

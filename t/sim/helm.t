@@ -5,7 +5,6 @@ use utf8;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Test::More;
-use JSON::MaybeXS ();
 
 use Holmgang::TestSim qw( run_command clone need_parts without_part );
 

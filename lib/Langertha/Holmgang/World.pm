@@ -6,7 +6,7 @@ use namespace::autoclean;
 use utf8;
 
 use JSON::MaybeXS ();
-use Langertha::Holmgang::Expectation qw( condition element_match path get flat filter_value interp_text );
+use Langertha::Holmgang::Expectation qw( condition element_match path flat filter_value interp_text );
 use Langertha::Holmgang::Shell ();
 use Langertha::Holmgang::Shell::Filter ();
 use Langertha::Holmgang::Simulators;

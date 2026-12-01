@@ -15,7 +15,6 @@ use Test::More;
 use Test::Fatal qw( exception );
 use Digest::SHA qw( sha256_hex );
 use Encode qw( encode );
-use File::Spec ();
 use FindBin ();
 use Path::Tiny ();
 
@@ -67,7 +66,7 @@ subtest 'same bytes as cai-platform' => sub {
 };
 
 subtest 'deterministic across processes and PERL_HASH_SEED' => sub {
-  my $lib  = File::Spec->catdir( $FindBin::Bin, File::Spec->updir, 'lib' );
+  my $lib  = Path::Tiny::path( $FindBin::Bin, '..', 'lib' );
   my $code = <<'PERL';
 use strict; use warnings;
 use Digest::SHA qw( sha256_hex ); use Encode qw( encode );

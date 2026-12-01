@@ -6,6 +6,7 @@ use warnings;
 use utf8;
 
 use JSON::MaybeXS ();
+use MIME::Base64 ();
 
 our $VERSION = '0.003';
 
@@ -554,6 +555,6 @@ sub _wout {
     return $fmt;
 }
 
-sub _b64 { require MIME::Base64; return MIME::Base64::encode_base64( $_[0], '' ) }
+sub _b64 { return MIME::Base64::encode_base64( $_[0], '' ) }
 
 1;

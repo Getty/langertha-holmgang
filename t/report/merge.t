@@ -3,7 +3,6 @@
 use strict;
 use warnings;
 use Test::More;
-use JSON::MaybeXS ();
 
 use Langertha::Holmgang::Report;
 

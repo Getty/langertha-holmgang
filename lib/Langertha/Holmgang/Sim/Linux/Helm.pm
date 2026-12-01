@@ -82,7 +82,7 @@ my $J = JSON::MaybeXS->new( canonical => 1 );
 my $T = JSON::MaybeXS::true();
 my $F = JSON::MaybeXS::false();
 
-sub _clone { return $J->decode( $J->encode( $_[0] ) ) }
+sub _clone { require Langertha::Holmgang::Sim::Linux; return Langertha::Holmgang::Sim::Linux::clone_state( $_[0] ) }
 
 sub _dump {
     my ($d) = @_;

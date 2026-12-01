@@ -5,6 +5,7 @@ use strict;
 use warnings;
 use utf8;
 
+use Digest::MD5 ();
 use Digest::SHA ();
 use JSON::MaybeXS ();
 use MIME::Base64 ();
@@ -671,7 +672,7 @@ sub _dgst {
     for my $f ( @files ? @files : (undef) ) {
         my $t = defined $f ? _text( $dev, $f ) : $stdin // '';
         return ( "Can't open \"$f\" for reading, No such file or directory", 0 ) unless defined $t;
-        my $h = $alg eq 'md5' ? do { require Digest::MD5; Digest::MD5::md5_hex($t) } : Digest::SHA->can("${alg}_hex")->( _enc_bytes($t) );
+        my $h = $alg eq 'md5' ? Digest::MD5::md5_hex($t) : Digest::SHA->can("${alg}_hex")->( _enc_bytes($t) );
         push @out, uc( $alg eq 'sha256' ? 'SHA2-256' : $alg eq 'sha512' ? 'SHA2-512' : $alg ) . '(' . ( $f // 'stdin' ) . ")= $h";
     }
     return ( join( "\n", @out ), 1 );

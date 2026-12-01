@@ -7,7 +7,7 @@ use warnings;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Test::More;
-use Path::Tiny qw( path );
+use Path::Tiny ();
 use JSON::MaybeXS ();
 
 use Holmgang::CLI qw( cli good_suite );

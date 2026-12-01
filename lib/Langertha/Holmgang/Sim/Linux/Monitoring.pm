@@ -9,6 +9,7 @@ use Digest::MD5 ();
 use Encode ();
 use JSON::MaybeXS ();
 use Text::ParseWords ();
+use Time::Local ();
 use YAML::XS ();
 
 our $VERSION = '0.003';
@@ -573,7 +574,6 @@ The device's clock (C<clock>, year 2026, zone C<tz>) as Unix time.
 
 sub now_epoch {
     my ($dev) = @_;
-    require Time::Local;
     my ( $mon, $day, $h, $mi ) = ( $dev->{clock} // 'Oct 20 09:12' ) =~ /\A(\w{3})\s+(\d+)\s+(\d+):(\d+)/;
     return Time::Local::timegm( 0, $mi, $h, $day, $MON{$mon} // 9, 2026 ) - _tz_secs($dev);
 }
@@ -587,7 +587,6 @@ sub _tz_secs {
 # RFC 3339 -> Epoche; undef wenn nicht lesbar
 sub _rfc3339 {
     my ($t) = @_;
-    require Time::Local;
     my ( $Y, $M, $D, $h, $m, $s, $z ) = ( $t // '' ) =~ /\A(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z|[+-]\d\d:\d\d)\z/ or return undef;
     my $e = Time::Local::timegm( $s, $m, $h, $D, $M - 1, $Y );
     if ( $z ne 'Z' ) { my ( $sg, $zh, $zm ) = $z =~ /([+-])(\d\d):(\d\d)/; $e -= ( $sg eq '-' ? -1 : 1 ) * ( $zh * 3600 + $zm * 60 ) }

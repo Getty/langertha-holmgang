@@ -8,7 +8,7 @@ use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Test::More;
 use JSON::MaybeXS ();
-use Path::Tiny qw( path );
+use Path::Tiny ();
 
 use Holmgang::CLI qw( cli good_suite threshold_suite );
 

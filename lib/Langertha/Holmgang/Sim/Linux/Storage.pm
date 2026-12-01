@@ -5,6 +5,7 @@ use strict;
 use warnings;
 use utf8;
 
+use Digest::SHA ();
 use JSON::MaybeXS ();
 
 our $VERSION = '0.003';
@@ -616,7 +617,6 @@ sub lvm {
 
 sub _uuid {
     my ( $dev, $c, $salt ) = @_;
-    require Digest::SHA;
     my $h = Digest::SHA::sha1_hex( join '|', $dev->{hostname} // '', $c, $salt, scalar keys %{ _all($dev) } );
     return $salt eq 'pv' ? join( '-', substr( $h, 0, 6 ), substr( $h, 6, 4 ), substr( $h, 10, 4 ), substr( $h, 14, 4 ), substr( $h, 18, 4 ), substr( $h, 22, 4 ), substr( $h, 26, 6 ) )
         : join( '-', substr( $h, 0, 8 ), substr( $h, 8, 4 ), substr( $h, 12, 4 ), substr( $h, 16, 4 ), substr( $h, 20, 12 ) );

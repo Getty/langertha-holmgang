@@ -9,8 +9,8 @@ use B ();
 use Config ();
 use Digest::SHA ();
 use Encode ();
+use JSON::MaybeXS ();
 use Path::Tiny qw( path );
-use Scalar::Util qw( blessed );
 use YAML::XS ();
 use Langertha::Holmgang::Error;
 use Langertha::Holmgang::Grader;
@@ -417,14 +417,6 @@ sub _export_yaml {
   return $bytes;
 }
 
-sub _y_bool {
-  my ( $s ) = @_;
-  return 1 if blessed $s && $s->isa('JSON::PP::Boolean');
-  return 0 if ref $s || !defined &builtin::is_bool;
-  no warnings;
-  return builtin::is_bool($s) ? 1 : 0;
-}
-
 sub _y_number {
   my ( $s ) = @_;
   my $f = B::svref_2object( \$s )->FLAGS;
@@ -459,7 +451,7 @@ sub _y_key {
 sub _y_scalar {
   my ( $s, $ind ) = @_;
   return '~' unless defined $s;
-  return $s ? 'true' : 'false' if _y_bool($s);
+  return $s ? 'true' : 'false' if JSON::MaybeXS::is_bool($s);
   die 'a '.ref($s)." reference\n" if ref $s;
   return "$s" if _y_number($s);
   return _y_literal( $s, $ind ) // _y_plain($s) // _y_quoted($s);
@@ -524,7 +516,7 @@ sub _y_differs {
   return defined $b ? $where.': not undef' : undef unless defined $d;
   return $where.': undef' unless defined $b;
   return $where.': not a text' if ref $b;
-  my ( $x, $y ) = map { _y_bool($_) ? ( $_ ? 1 : '' ) : "$_" } $d, $b;
+  my ( $x, $y ) = map { JSON::MaybeXS::is_bool($_) ? ( $_ ? 1 : '' ) : "$_" } $d, $b;
   return $x eq $y ? undef : $where.': reads back as another value';
 }
 

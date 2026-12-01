@@ -8,14 +8,12 @@ use utf8;
 use Digest::SHA ();
 use JSON::MaybeXS ();
 use Path::Tiny qw( path );
-use Scalar::Util qw( blessed );
 use Langertha::Holmgang::Case;
 use Langertha::Holmgang::Error;
 use Langertha::Holmgang::Excerpt;
 use Langertha::Holmgang::Expectation ();
 use Langertha::Holmgang::Haystack;
 use Langertha::Holmgang::Simulators;
-use Langertha::Holmgang::Target ();
 use Langertha::Holmgang::ToolSchema qw( check_schema );
 use Langertha::Holmgang::World;
 
@@ -725,7 +723,7 @@ sub _plain {
   my ( $self, $v, $field ) = @_;
   my $r = ref $v;
   return unless $r;
-  return if blessed $v && $v->isa('JSON::PP::Boolean');
+  return if JSON::MaybeXS::is_bool($v);
   if ( $r eq 'HASH' ) {
     $self->_plain( $v->{$_}, $field.'.'.$_ ) for sort keys %$v;
     return;

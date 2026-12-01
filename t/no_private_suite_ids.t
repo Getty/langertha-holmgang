@@ -18,12 +18,11 @@
 use strict;
 use warnings;
 use Test::More;
-use File::Find ();
-use File::Spec;
 use FindBin ();
+use Path::Tiny qw( path );
 use Langertha::Holmgang::Simulators ();
 
-my $root = File::Spec->catdir( $FindBin::Bin, File::Spec->updir );
+my $root = path($FindBin::Bin)->parent;
 
 my @ALLOW = (
   # compose file names docker compose looks for
@@ -34,13 +33,13 @@ my @ALLOW = (
 
 my @files;
 for my $top (qw( lib bin t share docs )) {
-  my $dir = File::Spec->catdir( $root, $top );
-  next unless -d $dir;
-  File::Find::find( { no_chdir => 1, wanted => sub { push @files, $_ if -f $_ } }, $dir );
+  my $dir = $root->child($top);
+  next unless $dir->is_dir;
+  $dir->visit( sub { push @files, $_[0] if $_[0]->is_file }, { recurse => 1 } );
 }
 for my $f (qw( README.md Changes CONTEXT.md )) {
-  my $p = File::Spec->catfile( $root, $f );
-  push @files, $p if -f $p;
+  my $p = $root->child($f);
+  push @files, $p if $p->is_file;
 }
 @files = sort @files;
 ok( scalar @files, 'shipped files found' );
@@ -48,16 +47,15 @@ ok( scalar @files, 'shipped files found' );
 sub scan {
   my ( $re ) = @_;
   my @hits;
-  for my $path ( @files ) {
-    my $rel = File::Spec->abs2rel( $path, $root );
-    $rel =~ s{\\}{/}g;
-    open my $fh, '<:raw', $path or die "$rel: $!";
-    while ( my $line = <$fh> ) {
+  for my $file ( @files ) {
+    my $rel = $file->relative($root)->stringify;
+    my $n   = 0;
+    for my $line ( $file->lines_raw ) {
+      $n++;
       next unless $line =~ $re;
       next if grep { $rel =~ $_->[0] && $line =~ $_->[1] } @ALLOW;
-      push @hits, "$rel:$.";
+      push @hits, $rel.':'.$n;
     }
-    close $fh;
   }
   return @hits;
 }
@@ -70,9 +68,7 @@ SKIP: {
   skip 'set HOLMGANG_ACCEPTANCE_SUITES to a copy of the cai-platform suites', 3 unless $roots;
   my %ids;
   for my $r ( grep { length } split /:/, $roots ) {
-    opendir my $dh, $r or die "$r: $!";
-    $ids{$_} = 1 for grep { !/\A\./ && -d File::Spec->catdir( $r, $_ ) } readdir $dh;
-    closedir $dh;
+    $ids{ $_->basename } = 1 for grep { $_->basename !~ /\A\./ && $_->is_dir } path($r)->children;
   }
   ok( scalar keys %ids, 'suite ids read from the acceptance copy' );
   my @types = Langertha::Holmgang::Simulators->new->types;

@@ -7,10 +7,9 @@ use lib "$FindBin::Bin/../lib";
 use Test::More;
 
 use Langertha::Holmgang::Sim::RouterOS ();
-use Holmgang::TestSim qw( run_command write_file );
+use Holmgang::TestSim qw( run_command write_file clone );
 
 binmode Test::More->builder->$_, ':encoding(UTF-8)' for qw(output failure_output todo_output);
-use Storable qw( dclone );
 
 # Der RouterOS-Simulator der Test-Suites. Behauptet wird: print
 # zeigt Nummern, Flags und Kommentare wie RouterOS; add/set/remove/move/
@@ -214,7 +213,7 @@ subtest 'Einstellungs-Menue' => sub {
 
 subtest 'Fehler wie RouterOS, Zustand unveraendert' => sub {
     my $d    = fresh();
-    my $orig = dclone($d);
+    my $orig = clone($d);
     run_fail( $d, '/ip foo print', qr/\Abad command name foo \(line 1 column 5\)\z/ );
     run_fail( $d, '/ip firewall filter frobnicate', qr/\Abad command name frobnicate \(line 1 column 21\)\z/ );
     run_fail( $d, '/ip firewall filter add chain=forward action=drop bogus=1',

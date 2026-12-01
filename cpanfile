@@ -9,7 +9,6 @@ requires 'Digest::SHA';
 requires 'Encode';
 requires 'Exporter';
 requires 'File::ShareDir';
-requires 'File::Temp';
 requires 'Future';
 requires 'Future::AsyncAwait';
 requires 'Getopt::Long';
@@ -42,11 +41,8 @@ recommends 'IO::Async';
 recommends 'Net::Async::HTTP';
 
 on test => sub {
-  requires 'File::Find';
-  requires 'File::Spec';
   requires 'FindBin';
   requires 'IPC::Open3';
-  requires 'Storable';
   requires 'Test::Fatal';
   requires 'Test::More';
 };

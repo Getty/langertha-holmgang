@@ -12,13 +12,12 @@ use Path::Tiny qw( path );
 use Langertha::Content::Image;
 use Langertha::Holmgang::Haystack;
 use Langertha::Holmgang::Simulators;
+use Langertha::Holmgang::World;
 
 our $VERSION = '0.003';
 
 # built-in fallbacks of the settings, below the suite's defaults; a true constant
 my %DEFAULT = ( temperature => 0, max_tokens => 2000, max_turns => 12, system => '' );
-
-my $JSON = JSON::MaybeXS->new( utf8 => 0, canonical => 1, allow_nonref => 1 );
 
 =synopsis
 
@@ -199,7 +198,7 @@ has initial_state => (
 
 sub _build_initial_state {
   my ( $self ) = @_;
-  my $state = $JSON->decode( $JSON->encode( $self->state // {} ) );
+  my $state = Langertha::Holmgang::World->clone( $self->state // {} );
   for my $dev ( sort keys %$state ) {
     my $files = ref $state->{$dev} eq 'HASH' ? $state->{$dev}{files} : undef;
     next unless ref $files eq 'HASH';

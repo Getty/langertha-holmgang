@@ -15,10 +15,10 @@ use warnings;
 use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Config;
-use IPC::Open3 ();
 use Path::Tiny qw( path );
 use Test::More;
 
+use Holmgang::Child qw( seeded_perl_child );
 use Holmgang::CLI qw( cli );
 use Langertha::Holmgang::Loader;
 
@@ -213,16 +213,10 @@ sub refused {
 
 {
   my @digests;
+  my $lib = path( $FindBin::Bin, '..', '..', 'lib' )->absolute;
   for my $hs ( 0, 1, 12345 ) {
-    local $ENV{PERL_HASH_SEED}    = $hs;
-    local $ENV{PERL_PERTURB_KEYS} = 2;
-    my $lib = path( $FindBin::Bin, '..', '..', 'lib' )->absolute;
-    my $pid = IPC::Open3::open3( my $in, my $out, undef, $^X, '-I'.$lib, '-MLangertha::Holmgang::Loader',
-      '-e', 'print Langertha::Holmgang::Loader->new->load($ARGV[0])->digest', $dir );
-    close $in;
-    my $got = do { local $/; <$out> };
-    waitpid $pid, 0;
-    push @digests, $got;
+    push @digests, ( seeded_perl_child( $hs, '-I'.$lib, '-MLangertha::Holmgang::Loader',
+      '-e', 'print Langertha::Holmgang::Loader->new->load($ARGV[0])->digest', $dir ) )[1];
   }
   is_deeply( \@digests, [ ( $s->digest ) x 3 ], 'the same digest in three processes with different hash seeds' );
 }

@@ -6,6 +6,7 @@ use warnings;
 use utf8;
 
 use Digest::SHA ();
+use Encode ();
 use JSON::MaybeXS ();
 use Langertha::Holmgang::Sim::Linux ();
 
@@ -459,7 +460,7 @@ sub _sql_val {
         return substr( $a[0], 0, $a[1] ) if $f eq 'LEFT' && @a == 2 && $a[1] =~ /\A\d+\z/;
         return $a[1] ? substr( $a[0], -$a[1] ) : '' if $f eq 'RIGHT' && @a == 2 && $a[1] =~ /\A\d+\z/;
         if ( @a == 1 ) {
-            if ( $f eq 'LENGTH' ) { require Encode; return length Encode::encode( 'UTF-8', $a[0] ) }
+            if ( $f eq 'LENGTH' ) { return length Encode::encode( 'UTF-8', $a[0] ) }
             return length $a[0] if $f eq 'CHAR_LENGTH' || $f eq 'CHARACTER_LENGTH';
             return uc $a[0]     if $f eq 'UPPER' || $f eq 'UCASE';
             return lc $a[0]     if $f eq 'LOWER' || $f eq 'LCASE';
