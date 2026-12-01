@@ -1,0 +1,18 @@
+---
+class: standard
+completed: 2026-12-01T04:58:32Z
+created: 2026-12-01T02:13:50Z
+id: 83
+priority: low
+started: 2026-12-01T04:58:32Z
+status: done
+tags:
+- cleanup
+title: 'lib cleanup: unused imports, JSON::MaybeXS::is_bool in Loader and Structure,
+  File::Temp to Path::Tiny'
+updated: 2026-12-01T04:58:37Z
+---
+
+Unused imports: Runner.pm:17 blessed, World.pm:9 get (from Expectation), Structure.pm:18 use Target () (its only use went away with aca4062; World loads Target itself). Loader.pm:420-426 _y_bool checks isa JSON::PP::Boolean then builtin::is_bool: replace with JSON::MaybeXS::is_bool (needs use JSON::MaybeXS ()); the !defined &builtin::is_bool branch is dead (builtin is core since 5.35.7, cpanfile requires 5.036, t/booleans.t pins that). Structure.pm:728 also checks isa JSON::PP::Boolean while line 173 already uses JSON::MaybeXS::is_bool. Sandbox/Docker.pm uses File::Temp->new four times (302-304, 420) plus bare open slurps without error check (343, 431): Path::Tiny->tempfile and slurp_raw; slurp_raw dies on read errors where today it silently yields empty. Runner.pm:123 require Simulators does nothing (Grader.pm:9 loads it). CLI.pm:457 hard-codes Sandbox::Docker by require although the CLI resolves via *_class methods (88-93). Six deep-copy encoders (World:167, Sim/Linux:660 clone_state, Case:202, Runner:137, Sim/Linux/Git:67, Sim/Linux/Helm:85): Git and Helm can call clone_state.
+
+done in 325955e
