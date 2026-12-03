@@ -1,0 +1,14 @@
+---
+class: standard
+created: 2026-12-03T07:24:01Z
+id: 98
+priority: medium
+status: backlog
+tags:
+- wish
+title: 'Report fingerprint: case hash per case, engine commit or dist state, seed
+  per repetition'
+updated: 2026-12-03T07:24:01Z
+---
+
+To compare runs across changing suites one needs a hash per case file in the report (the suite digest changes with any case), the engine's commit or dist version, and a seed per repetition (repetition.seed is always null because Batch sends none). Optionally perl and platform, and engine options of the target.
