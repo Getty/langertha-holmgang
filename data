@@ -1,0 +1,13 @@
+---
+class: standard
+created: 2026-12-03T07:24:17Z
+id: 100
+priority: medium
+status: backlog
+tags:
+- wish
+title: Case end after a designated submit tool
+updated: 2026-12-03T07:24:17Z
+---
+
+Some cases are complete once the model calls a submit tool, but models keep going and end at the turn limit. Wish: a case or suite key naming tools whose successful call ends the case (graded at that point), so a correct submission is not lost to the turn limit.
