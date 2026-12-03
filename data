@@ -1,0 +1,14 @@
+---
+class: standard
+created: 2026-12-03T07:34:17Z
+id: 101
+priority: high
+status: backlog
+tags:
+- wish
+- bug
+title: 'Linux simulator: read-only and dry-run commands must not change the state'
+updated: 2026-12-03T07:34:17Z
+---
+
+Two correctness issues met while writing cases: (1) a listing command of the service manager creates an empty services key on a device that had none, so a rule that nothing else changed fails although the model only read. (2) A backup tool's prune with a dry-run flag actually frees the space; the real prune afterwards reports nothing to do, and a rule on freed space passes without a real prune. Also: the dry run of a sync tool should take the target state into account (after a sync it still lists all files), and diff -r with --exclude/-x is misread.
