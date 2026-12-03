@@ -1,0 +1,14 @@
+---
+class: standard
+created: 2026-12-03T07:23:53Z
+id: 97
+priority: medium
+status: backlog
+tags:
+- wish
+title: 'Evaluation: paired comparison of two targets with interval and flipped cases;
+  duration and tokens aggregated'
+updated: 2026-12-03T07:23:53Z
+---
+
+The comparison today is a rate table. Wish: for two rows, the paired difference over common cases with a bootstrap or Wilson-based interval, the list of cases that flipped, and a note when the gap is within noise. Also aggregate duration, tokens, calls and turns (median, p95, per passed case) which the report already records.
