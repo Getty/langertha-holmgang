@@ -1,0 +1,14 @@
+---
+class: standard
+created: 2026-12-03T07:23:45Z
+id: 96
+priority: medium
+status: backlog
+tags:
+- wish
+title: Command to regrade a stored report against the current cases, with old/new
+  comparison
+updated: 2026-12-03T07:23:45Z
+---
+
+Grader->replay exists but nothing calls it. Wish: a CLI command that replays the recorded calls of each repetition in a report against today's suites and prints which repetitions change status and why (rule that flipped), plus counts per target. Limits to state: sandbox runs, turn limit, uncertain depends on today's sim gaps; cases renamed or removed counted as not replayable.
