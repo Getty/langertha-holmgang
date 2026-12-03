@@ -1,0 +1,14 @@
+---
+class: standard
+created: 2026-12-03T05:31:45Z
+id: 92
+priority: medium
+status: backlog
+tags:
+- wish
+title: 'Grade a structured document: parse JSON from a file, a text argument or the
+  final answer into the state'
+updated: 2026-12-03T05:31:45Z
+---
+
+Today a structured answer can only be graded when it arrives as an object argument of a tool call. Wish: a way to parse JSON from written file content, a text argument or the final answer into the state so rules can check it field by field. Related gaps in expectations: no type-strict equals (number 3 and text "3" compare equal), any/none look only at first-level fields of a list element, no set comparison on a list value (at least one of X, none of Y), no 'equal after whitespace normalisation'.
