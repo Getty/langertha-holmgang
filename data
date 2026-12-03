@@ -1,0 +1,14 @@
+---
+class: standard
+created: 2026-12-03T06:06:07Z
+id: 94
+priority: high
+status: backlog
+tags:
+- wish
+title: 'Run: a base64-like value in the end state discards the whole report; no way
+  to omit temperature for a target'
+updated: 2026-12-03T06:06:07Z
+---
+
+Two things met in a run against a hosted API. (1) A run over several suites ended with exit 2 and the message that a diff holds base64 content; every case after that point was missing from the written report although the cases had run. Wish: keep the report, mark or redact the one value, and name the case. (2) Some hosted models reject any temperature other than their default with a 400, and the run always sends the suite's temperature. Wish: a variant setting that omits temperature (and other sampling parameters) for a target, or a per-model rule in the engine layer; today the only way is a variant that sets the provider default, which changes the measurement.
