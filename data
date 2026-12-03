@@ -1,0 +1,13 @@
+---
+class: standard
+created: 2026-12-03T05:31:29Z
+id: 90
+priority: medium
+status: backlog
+tags:
+- wish
+title: 'Report: keep the model''s final answer per repetition'
+updated: 2026-12-03T05:31:29Z
+---
+
+The runner knows the last text the model sent, but the batch drops it before the report is written, and the transcript switch is not wired to the batch or the CLI. Wish: one field per repetition with the final answer (cut to a maximum length, null otherwise), independent of the full transcript. Use: check whether a model reports success on a case it did not pass. Done when the field is in the JSON report and covered by a test with a mock target.
