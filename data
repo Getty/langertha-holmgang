@@ -1,0 +1,14 @@
+---
+class: standard
+created: 2026-12-03T06:46:39Z
+id: 95
+priority: medium
+status: backlog
+tags:
+- wish
+title: 'unchanged_except: let a backup copy of a file not count, like scratch files
+  under /tmp'
+updated: 2026-12-03T06:46:39Z
+---
+
+Models often copy a file before changing it. Today a rule can only allow that with name patterns per changed file, which cannot tell a newly created file from a changed one, nor see the copy's permissions or copies into subfolders. Wish: an opt-in (per rule or as a suite default) under which a newly created file does not count when its content equals the initial content of an existing file on the same device and its permissions are not wider than the original's. Place: Grader, rule kind unchanged_except, next to the scratch filter. Separately, in the Postgres part of the Linux simulator the view of the access rules lacks the columns netmask, options and error; a query naming them ends as a gap.
