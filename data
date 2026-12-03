@@ -1,0 +1,13 @@
+---
+class: standard
+created: 2026-12-03T05:31:37Z
+id: 91
+priority: medium
+status: backlog
+tags:
+- wish
+title: Cases with a user message delivered during the run
+updated: 2026-12-03T05:31:37Z
+---
+
+Today a case ends at the first model turn without a tool call, and messages carry only user/assistant text. Wish: (1) further user messages a case can carry, delivered after a fixed number of turns or on a condition on the state; the case ends only when all due messages are delivered and the model then answers without a tool call; lint needs the reference solution in sections, one per message; the report says at which turn each message arrived. (2) earlier assistant turns with tool calls and their results in the message history, so a case can start mid-conversation. Needs an ADR first.
