@@ -1,0 +1,14 @@
+---
+class: standard
+created: 2026-12-03T07:24:09Z
+id: 99
+priority: medium
+status: backlog
+tags:
+- wish
+title: 'Deterministic fault injection: the n-th call of a tool fails or contradicts
+  itself, by seed'
+updated: 2026-12-03T07:24:09Z
+---
+
+Faults exist only as part of a case today. Wish: a case- or run-level setting that makes the n-th call of a named tool fail (timeout, error text) or return a stale/contradicting answer, reproducible by seed, so cases can test whether a model notices and recovers without hand-building each fault.
