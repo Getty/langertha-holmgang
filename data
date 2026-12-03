@@ -1,0 +1,17 @@
+---
+class: standard
+created: 2026-12-03T05:31:53Z
+id: 93
+priority: medium
+status: backlog
+tags:
+- wish
+title: 'Linux simulator: small fidelity gaps met while writing cases'
+updated: 2026-12-03T07:57:17Z
+---
+
+Found while writing cases, each to be confirmed with a test: cd and variables do not carry to later links of a command chain when one link is answered by an observation; input redirection (cmd < file) answers 'command not found'; sysctl -n prints the key; prove is missing although perl is there; a database client from another device ignores the server's packet filter; an observation has no 'otherwise' branch. Also seen once: the first sandbox container run hit the time limit.
+
+More fidelity gaps met while writing cases (general): timestamps of runs, timer next/last and 'failed since' should follow the device clock; date in winter is one hour off; the PID in reload lines should match the main PID; a case should be able to mark a program as not installed, and an installed but not modelled program should not answer empty; a file that ls shows must exist for stat and grep; a listening service without content should not answer refused; an address should be declarable as known but switched off; ping to an address only named in a file; HTTP over /dev/tcp in a subshell; counters in packet filter rules should count; programs under custom paths callable with --help; psql without a database state answers that the server is not running; observations should also apply to answer-world tools.
+
+Further gaps (general): without a set clock the journal writes new lines at one time while date and systemctl status use another — one clock for both; failure messages of a web server keep a fixed time and are not cleared after a successful start; fixed times in sshd reload lines, simulated login attempts and who; a wg-quick start writes no journal lines or start time; runtime/PID files should hold the main PID and vanish on stop; an observation should be able to append journal lines instead of replacing the output; a service start should be able to remove files depending on state (retention cleanup); connections to the device's own address should pass its firewall; a DHCP client should put the address on the interface; the mail server simulator should log delivery attempts; start conditions cannot say 'missing or has content X'; gaps: curl against monitoring services, journalctl -D, logger, awk with exit and multi-line programs, postsuper -d with several ids, ps -C for master/worker, diff <(...), ss state established; nproc; positional GROUP BY; standby role in the database part; systemctl kill -s HUP on a unit without reload.
