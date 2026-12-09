@@ -7,6 +7,7 @@ skills:
   - getty-perl-core
   - perl-ai-langertha
   - perl-io-async-future
+  - langertha-coordination
   - kanban-issues-karr-ticket
 ---
 

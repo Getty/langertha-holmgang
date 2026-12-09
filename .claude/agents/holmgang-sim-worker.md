@@ -7,6 +7,7 @@ skills:
   - getty-perl-core
   - getty-perl-moose
   - getty-perl-pod
+  - langertha-coordination
   - kanban-issues-karr-ticket
 ---
 

@@ -9,8 +9,8 @@ until they load. This file adds what is true only here, and wins where it differ
 
 Langertha::Holmgang — deterministic tool-use benchmarks for language models: cases in a Perl
 DSL or suite format 2 YAML, simulated worlds, rules graded at the end state, runs against any
-Langertha engine. Read first: `CONTEXT.md`, the ADRs in `docs/adr/` and the karr card. The
-sibling Langertha repos each have their own board.
+Langertha engine. Read first: `CONTEXT.md`, the ADRs in `docs/adr/` and the karr card. Family
+facts (ownership, cross-board cards, pins, release order): skill `langertha-coordination`.
 
 Holmgang is generic: no project that uses it is named anywhere here — not in code, POD, tests,
 docs, cards, ADRs or commit messages. A user's names, hosts, targets and suites stay in that
@@ -25,6 +25,7 @@ user's repository.
 | Write/extend tests | `holmgang-test-writer` |
 | Commits, `Changes`, card → done, pre-release audit | `holmgang-release-manager` |
 | Read-only research, audit, gap analysis | `holmgang-worker` ("read-only, change nothing") |
+| Langertha core / LLM-usage questions, provider reality check of a plan (read-only advisor, shared from the langertha source) | `langertha-llm-advisor` |
 
 Behavior-relevant = runtime behavior, public API, the DSL, the format 2 loader, lint, tool
 dispatch, simulators, grading and statuses, the runner, reports, the CLI, tests, performance.

@@ -9,6 +9,7 @@ skills:
   - getty-perl-sugar
   - perl-ai-langertha
   - perl-io-async-future
+  - langertha-coordination
   - getty-perl-pod
   - kanban-issues-karr-ticket
 ---

@@ -3,7 +3,8 @@
 Deterministic tool-use benchmarks for language models: cases in a Perl DSL or suite format 2
 YAML, simulated worlds, rules graded at the end state, runs against any Langertha engine.
 Sibling-dist pattern like `langertha-knarr` / `langertha-raider` / `langertha-skeid`
-(`requires 'Langertha'`, never the other way round). Repo: github.com/Getty/langertha-holmgang.
+(`requires 'Langertha'`, never the other way round — family ownership, pins, cross-board
+cards and release order: skill `langertha-coordination`). Repo: github.com/Getty/langertha-holmgang.
 
 Holmgang is a generic engine. It knows nothing about the projects that use it: no project
 name, host, target or suite of a user appears in code, POD, tests, docs or commit messages.
@@ -32,8 +33,9 @@ principle is a shared house rule (skilletor bundle `getty-cpan-dist@getty`), the
 | Write/extend tests | `holmgang-test-writer` |
 | Commits, `Changes`, card → done, pre-release audit | `holmgang-release-manager` |
 | Read-only research, audit, gap analysis | `holmgang-worker` ("read-only, change nothing") |
+| Questions on Langertha core and LLM usage: what providers accept, tool calling, structured output, models; validates a plan before it is built (read-only, advises, edits nothing) | `langertha-llm-advisor` |
 
-Every subagent is a `holmgang-*` agent — never the built-in `general-purpose`/`Explore`/`Plan`.
+Every subagent is a `holmgang-*` agent, or the shared `langertha-llm-advisor` — never the built-in `general-purpose`/`Explore`/`Plan`.
 
 The agents carry their skills via `skills:` (see `.claude/agents/`); the main agent
 delegates rather than loading them. The skills are installed by skilletor from

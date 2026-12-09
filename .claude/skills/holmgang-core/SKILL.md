@@ -6,7 +6,7 @@ description: "Load before changing Langertha::Holmgang — suite format 2, the c
 # holmgang — core
 
 Holmgang grades language models on tasks with tools in a simulated world, **deterministically
-at the end state** (ADR 0002). It `requires 'Langertha'`, never the other way round (ADR 0001).
+at the end state** (ADR 0002). It `requires 'Langertha'`, never the other way round (ADR 0001; family rules: skill `langertha-coordination`).
 Terms are defined in `CONTEXT.md` — use them exactly. Decisions: `docs/adr/`. Anything not
 recorded there is not decided; the karr card says what to build now.
 
@@ -130,7 +130,7 @@ case or the simulator, never lint.
   from `Langertha::Virtual::Rules`) — the replay mock and the text-only mock of lint too.
 - Tokens per turn from `Langertha::Usage`: `input_tokens`, `output_tokens`,
   `reasoning_tokens`. Langertha has no uniform "input too long" signal yet; detecting
-  `context_exceeded` belongs to the runner slice, missing pieces go to the langertha board.
+  `context_exceeded` belongs to the runner slice, missing pieces go to core's board (skill `langertha-coordination`).
 - Concurrency is bounded per target (skill `perl-io-async-future`); `repeat` *n*; a resumed
   run skips cases that already have a result.
 
