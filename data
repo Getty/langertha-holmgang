@@ -1,0 +1,34 @@
+---
+class: standard
+completed: 2026-12-09T20:10:15Z
+created: 2026-12-09T19:47:34Z
+id: 112
+priority: high
+started: 2026-12-09T20:07:39Z
+status: done
+tags:
+- claude-setup
+- family
+title: 'Agent team: install langertha-coordination and the shared advisor, bring the
+  setup up to date'
+updated: 2026-12-09T20:10:27Z
+---
+
+Goal: this repo's agent team works well with Langertha core and is on the current house state before work continues elsewhere.
+
+Starts after langertha k444 is on GitHub main (it adds the skill `langertha-coordination` and the shared agent `langertha-llm-advisor` to the skilletor source `langertha`; the exact names are noted on that card).
+
+1. `.claude/skilletor.json`: install `langertha-coordination@langertha` and the shared advisor agent, then `skilletor sync`. Add `langertha-coordination` to the `skills:` of the workers and the test-writer; name the advisor in the delegation part of CLAUDE.md and the rules lane table.
+2. Wherever this repo repeats family facts (core dependency direction, how to file on the core board, pins, release order), point to langertha-coordination instead of keeping a second copy.
+3. `skilletor sync` clean, `skilletor check` "up to date", plugins in `.claude/settings.json` as in the other Langertha repos (superpowers, ruler, skilletor; getty marketplace declared).
+4. Check: `ack-team check` green (OWNERS warning aside); the core skill in house format (100–180 lines); every agent skill resolves.
+
+Done when: committed on main through this repo's release-manager, tree clean.
+
+Limits: no live provider calls, no docker run -d / docker exec, no push, tag or release.
+
+Committed d9ddca8 on main. Installed langertha-coordination and langertha-llm-advisor via skilletor.json, added the skill to worker, sim-worker and test-writer, family facts in CLAUDE.md, rules and holmgang-core now point to langertha-coordination, advisor lane in both lane tables. Checks: skilletor check up to date, ack-team check exit 0, holmgang-core SKILL.md 148 lines, no Perl changed so no tests run. Open, outside k112: ack-team warnings leaf (release-manager, test-writer lack Agent in disallowedTools), guard (settings deny/ask lists), ack (.ack.md missing), owners (OWNERS missing).
+
+Done in d9ddca8; verified with skilletor check, ack-team check, line count. Not pushed.
+
+Reviewed by the hub: ack-team, fleet-housecheck and skilletor check green. Pushed d9ddca8.
