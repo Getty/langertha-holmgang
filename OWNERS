@@ -21,4 +21,5 @@ cpanfile	holmgang-release-manager
 CLAUDE.md	main
 OWNERS	main
 .gitignore	main
+.ack.md	main
 .worktreeinclude	main

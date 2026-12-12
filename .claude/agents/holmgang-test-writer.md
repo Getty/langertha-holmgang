@@ -2,6 +2,7 @@
 name: holmgang-test-writer
 description: "Write Langertha::Holmgang tests — loader and lint, tool dispatch, simulators, grading and statuses, runner loops against Langertha::Engine::Virtual mocks, reports. Tests never need a network, a live key or a real benchmark case. Use for test additions, regression scaffolding"
 model: sonnet
+disallowedTools: Agent
 skills:
   - holmgang-core
   - getty-perl-core
