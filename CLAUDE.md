@@ -35,6 +35,8 @@ principle is a shared house rule (skilletor bundle `getty-cpan-dist@getty`), the
 | Read-only research, audit, gap analysis | `holmgang-worker` ("read-only, change nothing") |
 | Questions on Langertha core and LLM usage: what providers accept, tool calling, structured output, models; validates a plan before it is built (read-only, advises, edits nothing) | `langertha-llm-advisor` |
 
+`OWNERS` maps every tracked path to its one write owner — look it up before assigning and before review.
+
 Every subagent is a `holmgang-*` agent, or the shared `langertha-llm-advisor` — never the built-in `general-purpose`/`Explore`/`Plan`.
 
 The agents carry their skills via `skills:` (see `.claude/agents/`); the main agent

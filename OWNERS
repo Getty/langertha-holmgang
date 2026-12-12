@@ -1,0 +1,24 @@
+# exact path wins, else the longest directory prefix
+lib/	holmgang-worker
+lib/Langertha/Holmgang/Sim/	holmgang-sim-worker
+lib/Langertha/Holmgang/Simulators.pm	holmgang-sim-worker
+lib/Langertha/Holmgang/Shell.pm	holmgang-sim-worker
+lib/Langertha/Holmgang/Shell/	holmgang-sim-worker
+lib/Langertha/Holmgang/Role/Simulator.pm	holmgang-sim-worker
+lib/Langertha/Holmgang/Role/AnswerWorld.pm	holmgang-sim-worker
+bin/	holmgang-worker
+share/	holmgang-worker
+t/	holmgang-test-writer
+docs/	main
+CONTEXT.md	main
+README.md	main
+Changes	holmgang-release-manager
+LICENSE	holmgang-release-manager
+dist.ini	holmgang-release-manager
+cpanfile	holmgang-release-manager
+.github/	holmgang-release-manager
+.claude/	main
+CLAUDE.md	main
+OWNERS	main
+.gitignore	main
+.worktreeinclude	main

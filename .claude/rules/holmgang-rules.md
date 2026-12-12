@@ -31,6 +31,10 @@ Behavior-relevant = runtime behavior, public API, the DSL, the format 2 loader, 
 dispatch, simulators, grading and statuses, the runner, reports, the CLI, tests, performance.
 Pure prose docs and `Changes` notes are not.
 
+## Write owners
+
+`OWNERS` is the authoritative write map: before assigning and before review, look up every touched path in it; an unknown owner is fixed in `OWNERS` first.
+
 ## Deviations from the house rules
 
 - **Public tracker (`github.com/Getty/langertha-holmgang`) — not even reading on your own
