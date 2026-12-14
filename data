@@ -1,0 +1,19 @@
+---
+block_reason: Braucht ADR und Maintainer-Entscheidung zum Fallformat (Nachrichten
+  während des Laufs, Historie mit Tool-Calls)
+blocked: true
+class: standard
+created: 2026-12-03T05:31:37Z
+id: 91
+priority: medium
+started: 2026-12-12T22:12:09Z
+status: backlog
+tags:
+- wish
+title: Cases with a user message delivered during the run
+updated: 2026-12-14T23:59:52Z
+---
+
+Today a case ends at the first model turn without a tool call, and messages carry only user/assistant text. Wish: (1) further user messages a case can carry, delivered after a fixed number of turns or on a condition on the state; the case ends only when all due messages are delivered and the model then answers without a tool call; lint needs the reference solution in sections, one per message; the report says at which turn each message arrived. (2) earlier assistant turns with tool calls and their results in the message history, so a case can start mid-conversation. Needs an ADR first.
+
+2026-12-14 23:59 Einordnung (Hauptsitzung, 2026-12-15): Die Karte sagt selbst 'Needs an ADR first'; beide Teile ändern das Fallformat (DSL und Format 2: neue Schlüssel für spätere Nachrichten, Abschnitte der Referenzlösung, Assistant-Turns mit Tool-Calls in der Historie) und den Report (Turn je Nachricht). Offene Fragen für das ADR: Auslöser nur nach Turn-Zahl oder auch Zustandsbedingung (welche Ausdrücke)? Endet ein Fall, wenn eine fällige Nachricht nie fällig wird? Wie prüft Lint eine Referenzlösung in Abschnitten? Empfehlung (meine): Teil (2) (Historie mit Tool-Calls, nur Startzustand) zuerst, weil er die Laufschleife nicht ändert; Teil (1) danach mit Auslöser nur nach Turn-Zahl. ADR-Entwurf und Entscheidung beim Maintainer.
