@@ -1,0 +1,20 @@
+---
+block_reason: 'Bestätigung des Maintainers: Kernmodule und File::ShareDir in der cpanfile
+  behalten (Empfehlung: ja)'
+blocked: true
+class: standard
+created: 2026-12-01T02:14:11Z
+id: 87
+priority: low
+status: backlog
+tags:
+- decision
+- cpanfile
+title: 'Decision: keep declaring core modules in the cpanfile? File::ShareDir? (ADR
+  0005, 0009, 0010)'
+updated: 2026-12-14T23:59:35Z
+---
+
+Audit shows 23 runtime and 6 test modules in the cpanfile are core at perl 5.036. Declaring them is deliberate here (commits 68f0b54, b93d269; ADR 0005 Compress::Zlib core, ADR 0009 Getopt::Long joins the cpanfile; release-manager brief every dep declared), unlike langertha core where the JSON::PP line was dropped. Default: keep as is. File::ShareDir: ADR 0010 makes it a runtime requirement so the documented lookup works; the code only mentions it in POD (Holmgang.pm:748/750, Loader.pm:931, Sandbox/Docker.pm:67); it also arrives transitively via Future::AsyncAwait. Keep unless ADR 0010 changes. JSON::PP stays a real dependency here: Kubernetes.pm and Docker.pm need indent_length(4), which JSON::XS lacks, and JSON::MaybeXS may pick JSON::XS.
+
+2026-12-14 23:59 Messung (Hauptsitzung, 2026-12-15): Befund der Karte gilt weiter; der Release-Manager-Brief verlangt jede Abhängigkeit deklariert, ADR 0005/0009/0010 tragen das. Empfehlung (meine): alles lassen wie es ist, File::ShareDir bleibt Laufzeitabhängigkeit, solange ADR 0010 gilt. Kein Bauauftrag, nur Bestätigung nötig; bei Bestätigung Karte schließen.
