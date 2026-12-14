@@ -1,0 +1,22 @@
+---
+block_reason: 'Designentscheidung des Maintainers: gemeinsame Heimat für Sim-Part-Helfer
+  (Empfehlung B) und ob MariaDB/Redis ihre eigene _file_text behalten'
+blocked: true
+class: standard
+created: 2026-12-01T02:14:01Z
+id: 85
+priority: low
+status: backlog
+tags:
+- cleanup
+- sim
+- decision
+title: 'Sim parts: _lx / _L / _text helper copies (design decision)'
+updated: 2026-12-14T23:59:28Z
+---
+
+_lx is copied in Backup:63, Dns:65, Postfix:50, Storage:69; _L means load Linux and return the class name in Docker:104, Nginx:69, Pki:72 but call a Linux function by name in Backup:64 and Storage:70 (_L is also not snake_case); a _text forwarder to Linux::_file_text exists five times (Dns, Docker, Pki, Postfix, Monitoring:66). NOT neutral: MariaDB:155 and Redis:141 have their own reduced _file_text without symlink, .. and append handling. Decide whether MariaDB and Redis keep it before merging.
+
+not done: only the byte-identical _text forwarders (Dns, Postfix) could be merged and that needs a shared home for part helpers, the open design decision. Also MariaDB/Redis keep their own _file_text; _L is not snake_case. Leftovers found in review: six redundant sub-body require Sim::Linux::Calendar in Sim/Linux.pm; t/no_private_suite_ids.t splits suite roots at : instead of the path separator used by the Loader since k75; Sandbox::Docker has no test that runs without a container; CLI->sandbox_class has no POD.
+
+2026-12-14 23:59 Messung (Hauptsitzung, 2026-12-15): Stand unverändert — _lx in Backup, Dns, Postfix, Storage; _L in zwei Bedeutungen (Klassenname in Docker/Pki, Funktionsaufruf per Name in Backup/Storage); _text-Weiterleitungen an Linux::_file_text in Dns, Docker, Pki, Postfix; eigene reduzierte _file_text in MariaDB, Redis, Monitoring. Optionen: (A) so lassen; (B) ein gemeinsames Hilfsmodul für Teile (z. B. Sim::Linux::Part mit linux_class / file_text / call_linux) und Umstellung der Kopien, MariaDB/Redis/Monitoring behalten ihre eigene Lesart; (C) wie B, aber MariaDB/Redis/Monitoring auf Linux::_file_text umstellen (Symlink, .., Append werden dann auch dort korrekt — Verhaltensänderung, eigene Regressionstests nötig). Empfehlung (meine): B jetzt als reine Aufräumarbeit ohne Verhaltensänderung; C als eigene Karte nur, wenn ein Fall an den Unterschied stößt. Die Restbefunde (Calendar-requires, t/no_private_suite_ids.t, Sandbox::Docker-Test, sandbox_class-POD) laufen über k88.
