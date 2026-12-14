@@ -1,0 +1,19 @@
+---
+block_reason: Designentscheidung (Agent mit eigener Schleife als Teilnehmer, Ort der
+  Fälle) und Live-Läufe nötig
+blocked: true
+class: standard
+created: 2026-12-09T23:54:26Z
+id: 115
+priority: medium
+status: backlog
+tags:
+- family
+- escalated-from:langertha-raider#216
+title: 'Parity bench: the same tasks through claude -p and through raider, compared'
+updated: 2026-12-14T23:59:59Z
+---
+
+Needed by langertha-raider (grilling of 2026-12-09): raider is tuned towards Claude Code behaviour, and every tuning card needs an acceptance measure. Wanted as one of holmgang's benches: 10-15 fixed tasks, each run once through `claude -p` and once through `raider`, compared on tool choice, number of turns, tokens and the end state. Live-gated, never in a plain prove run. Open for holmgang to decide: how an agent with its own loop (claude, raider) is driven as a contestant next to plain engines, and whether the raider-specific cases live here or in langertha-raider. Raider has 15 curated Claude Code session pieces in t/scenarios/claude-logs and the fixtures F01-F40 in docs/RAIDER-REDESIGN-HANDOFF.md as raw material.
+
+2026-12-14 23:59 Einordnung (Hauptsitzung, 2026-12-15): Live-gebunden (claude -p und raider gegen echte Modelle) und mit offener Designfrage: wie ein Teilnehmer mit eigener Schleife neben einer Engine läuft (Holmgang steuert heute jede Runde selbst über chat_f). Optionen: (A) neuer Teilnehmertyp 'agent' — Holmgang startet den Agenten mit Aufgabe und Tools als MCP-Server und grade nur den Endzustand; (B) Parität bleibt in langertha-raider, Holmgang liefert nur Fälle und Grader als Bibliothek. Empfehlung (meine): B zuerst (kein neues Konzept im Motor), A erst bei einem zweiten Agenten-Teilnehmer. Entscheidung beim Maintainer; Live-Läufe nur auf Anweisung.
