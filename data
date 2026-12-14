@@ -1,0 +1,20 @@
+---
+block_reason: 'Entscheidung des Maintainers: Fachwelten im Motor lassen oder (Empfehlung)
+  nach einer generischen Plugin-Option auslagern'
+blocked: true
+class: standard
+created: 2026-11-25T05:42:02Z
+id: 79
+priority: medium
+status: backlog
+tags:
+- entkopplung
+- entscheidung
+title: 'Entscheidung: CAI-Fachwelten (Denken, Schichtfehler, Uebersetzung, Kueche)
+  im Motor oder als Plugins in cai-bench'
+updated: 2026-12-14T23:59:07Z
+---
+
+Antwortwelten für die Themen der privaten CAI-Suites, mit deutschen Werkzeugnamen (antwort_abgeben …). Kein cai im Namen, aber CAI-Fachlogik im öffentlichen Motor. Format-2-Felder (auszug, quellen/, difficulty leicht) bleiben wegen ADR 0004. Offen bis Getty entscheidet; bei Umzug: Plugin-Mechanismus (Simulators-Register) muss Welten von außen laden, cai-bench-Lint bleibt 36/36.
+
+2026-12-14 23:59 Messung (Hauptsitzung, 2026-12-15): Die vier Fachwelten plus Sehen/Roost sind ~2700 Zeilen unter lib/Langertha/Holmgang/Sim/. Simulators->register und register_classes existieren und nehmen Klassen von außen an, aber kein öffentlicher Weg erreicht sie: CLI und Loader bauen Simulators->new ohne Klassen; eine Option dafür (z. B. --simulator CLASS oder ein Schlüssel im Suite-Kopf) fehlt. Optionen: (A) Welten bleiben im Motor (kein Aufwand, Fachlogik bleibt öffentlich); (B) Umzug als Plugins in das nutzende Projekt: vorher eine CLI-/Loader-Option zum Registrieren externer Klassen bauen (ADR), dann Umzug, dessen Lint muss unverändert grün bleiben (ADR 0004: Format 2 lädt unverändert). Empfehlung (meine, nicht des Maintainers): B, in zwei Schritten — zuerst die generische Registrier-Option als eigene Karte, der Umzug erst danach. Entscheidung liegt beim Maintainer.
