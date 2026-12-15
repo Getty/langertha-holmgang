@@ -224,7 +224,8 @@ sub bodies { [ map { $_->{body} } @{ $_[0]->requests } ] }
 
 # --- the target does not answer: error, context_exceeded, no_vision (k16 through the runner)
 {
-  my $r = run_with( engine( script => [ error( 500, 'upstream down' ) ] ), $case{fan} );
+  # a 500 is asked again (k114): three of them use up the target's two repeats
+  my $r = run_with( engine( script => [ ( error( 500, 'upstream down' ) ) x 3 ] ), $case{fan} );
   is( $r->{status}, 'error', 'target answers 500: error' );
   like( $r->{error}, qr/request failed: 500 Internal Server Error - upstream down/, '... with the reason' );
   is( scalar @{ $r->{turns} }, 1, '... the failed call is a turn' );
@@ -266,7 +267,9 @@ sub bodies { [ map { $_->{body} } @{ $_[0]->requests } ] }
     ." at /home/someone/perl5/lib/perl5/Langertha/Role/HTTP.pm line 500.\n"
     ."\tLangertha::Role::HTTP::parse_response(...) called at /opt/holmgang/lib/Foo.pm line 12\n";
   my $e = engine( api_key => 'FAKE-literal-engine-key-XYZ987',
-    script => [ tool( fan_set => { level => 'high' } ), sub { die $leaky }, answer('never asked') ] );
+    # a 401, a failure that lasts: a passing one (the mock's own 500 of a rule
+    # that dies) would be asked again (k114)
+    script => [ tool( fan_set => { level => 'high' } ), error( 401, $leaky ), answer('never asked') ] );
   my $r = run_with( $e, $case{fan} );
   is( $r->{status}, 'error', 'leaky failure: still error' );
   for my $secret ( 'sk-holmgangFAKE0123456789abcdef', 'fakepass-77', 'fakeuser', 'FAKEQUERYKEY123',

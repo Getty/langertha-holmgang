@@ -251,3 +251,23 @@ per-request temperature must mean the provider default, not an unreported engine
 case/suite resolution and its built-in `temperature => 0` remain unchanged for every other
 variant. A null value or a sentinel in `temperature` is deliberately not the API: Langertha's
 wires differ between omitting an undefined value and sending JSON `null`.
+
+**Amendment 2026-12-15 (k113, k114).** Chosen by the worker. `classify_error` and `retryable`
+take the failure itself: a `Langertha::Error` (Langertha from 0.507) or a text. From an error
+object the signatures are matched on the text and the whole response body, and the body
+Langertha's text cut at 500 characters is put back up to `error_body_max_length` — so the
+cut of the k16 amendment no longer holds under a real event loop; the `local` only matters
+for a Langertha without `Langertha::Error`. The object's `kind` `no_vision` or
+`context_exceeded` counts like a matched signature. New context signatures: Gemini ("input
+token count … exceeds the maximum number of tokens"), vLLM ("max_tokens must be at least 1,
+got -N") and SGLang ("Input length … exceeds the maximum allowed length"). This replaces the
+retry list of the amendment of 2026-12-01: a turn is asked again on status 408, 429, 498, 500,
+502, 503, 504 or 529 (for an error object its `classification_status` alone decides; for one
+of kind `transport` only the connection wording) and on a refused, reset or closed
+connection. Never asked again: a broken GPU (unchanged), a used-up quota or spend cap
+(`insufficient_quota`, `billing_hard_limit_reached`, `credit_balance_exhausted`,
+`enforced_spend_limit_reached`) whatever the status, an error object whose named kind
+Langertha marks not retryable (its hints only stop a repeat, never start one), the engine's
+own timeout (LWP's `500 read timeout`) and the variant's deadline. A 500 is retried now, so
+a target that answers 500 at once costs up to `retries` extra requests per case before
+`--max-consecutive-errors` stops it.

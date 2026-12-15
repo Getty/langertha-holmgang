@@ -1,15 +1,22 @@
 Revision history for Langertha-Holmgang
 
 {{$NEXT}}
-  - Retry: a turn that fails for a passing reason (429, 502, 503, 504, a
-    refused, reset or closed connection) is sent again, by default twice,
-    after 10 and 20 seconds. The variant settings retries=N (0 to 1000000,
-    or endless; 0 = off), retry_delay=S and retry_delay_max=S (first and
-    longest pause, default 10 and 300 s) set how often and how long. It is
-    never sent again when the error names a broken GPU (CUDA, out of
-    memory, device lost, HIP/ROCm) or when the variant's deadline cut it.
-    Without an event loop the pause is skipped. A turn that was asked again
-    carries retries in the report
+  - Target reads a Langertha::Error when the engine gives one: the whole
+    response body (also under a real event loop), the status and Langertha's
+    kind; a failure that arrives as text is classified by its text as before
+  - context_exceeded also for the Gemini, vLLM (negative max_tokens) and
+    SGLang wordings
+  - Retry: a turn that fails for a passing reason (408, 429, 498, 500, 502,
+    503, 504, 529, a refused, reset or closed connection) is sent again, by
+    default twice, after 10 and 20 seconds. The variant settings retries=N
+    (0 to 1000000, or endless; 0 = off), retry_delay=S and retry_delay_max=S
+    (first and longest pause, default 10 and 300 s) set how often and how
+    long. It is never sent again when the error names a broken GPU (CUDA,
+    out of memory, device lost, HIP/ROCm), a used-up quota or spend cap
+    (insufficient_quota, enforced_spend_limit_reached, ...) or a failure the
+    provider marks as not retryable, when the engine's own timeout hit, or
+    when the variant's deadline cut it. Without an event loop the pause is
+    skipped. A turn that was asked again carries retries in the report
   - holmgang run --max-consecutive-errors N (default 10, 0 off; Batch
     max_consecutive_errors): after N results error in a row per target and
     variant no further case starts, the runs are aborted with the reason and

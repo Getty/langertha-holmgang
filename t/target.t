@@ -9,6 +9,10 @@ use Langertha::Virtual::Rules qw( answer error );
 use Langertha::Holmgang::Target;
 use Langertha::Role::Temperature ();
 use Moose::Util ();
+use HTTP::Response;
+use lib 't/lib';
+use Holmgang::LateEngine;
+use Holmgang::TextErrorEngine;
 
 # k16: a target that rejects a request because it exceeds its context window
 # is its own status (context_exceeded), one that cannot see an image is
@@ -18,10 +22,21 @@ use Moose::Util ();
 
 my $USER = [ { role => 'user', content => 'Bitte pruefen.' } ];
 
-sub target_with {
-  my ( $reaction, %o ) = @_;
+my $HAS_ERROR = eval { require Langertha::Error; 1 };
+
+# the failure as Langertha hands it over (a Langertha::Error from 0.507 on),
+# and as plain text (k114)
+my @PATHS = (
+  [ ( $HAS_ERROR ? 'object' : 'text (no Langertha::Error)' ) => 'Langertha::Engine::Virtual' ],
+  [ text => 'Holmgang::TextErrorEngine' ],
+);
+
+sub target_with { target_on( 'Langertha::Engine::Virtual', @_ ) }
+
+sub target_on {
+  my ( $class, $reaction, %o ) = @_;
   return Langertha::Holmgang::Target->new(
-    engine => Langertha::Engine::Virtual->new( rules => [ qr/./ => $reaction ] ),
+    engine => $class->new( rules => [ qr/./ => $reaction ] ),
     %o,
   );
 }
@@ -46,13 +61,27 @@ subtest 'context window: backend signatures' => sub {
     [ Ollama     => q({"error":"input length exceeds the context length"}) ],
     [ Anthropic  => q({"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}) ],
     [ generic    => q({"error":"context window exceeded"}) ],
+    # k114
+    [ Gemini     => q({"error":{"code":400,"message":"The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).","status":"INVALID_ARGUMENT"}}) ],
+    [ 'vLLM negative max_tokens' => q({"object":"error","message":"max_tokens must be at least 1, got -1536.","type":"BadRequestError","param":null,"code":400}) ],
+    [ SGLang     => q({"object":"error","message":"Input length (40000 tokens) exceeds the maximum allowed length (32768 tokens). Use a shorter input or enable --allow-auto-truncate.","type":"BadRequestError","code":400}) ],
+    [ 'SGLang without numbers' => q({"error":"Input length exceeds the maximum allowed length"}) ],
   );
-  for my $sig (@yes) {
-    my ( $backend, $body ) = @$sig;
-    my $turn = turn( target_with( error( 400, $body ) ) );
-    is $turn->{error_class}, 'context_exceeded', $backend;
-    is $turn->{response}, undef, "$backend: no response";
-    like $turn->{error}, qr/\A\S+ request failed: 400 Bad Request - /, "$backend: Langertha's error text";
+  for my $path (@PATHS) {
+    my ( $how, $class ) = @$path;
+    for my $sig (@yes) {
+      my ( $backend, $body ) = @$sig;
+      my $turn = turn( target_on( $class, error( 400, $body ) ) );
+      is $turn->{error_class}, 'context_exceeded', "$how: $backend";
+      is $turn->{response}, undef, "$how $backend: no response";
+      like $turn->{error}, qr/\A\S+ request failed: 400 Bad Request - /, "$how $backend: Langertha's error text";
+    }
+  }
+  for my $text (
+    'Langertha::Engine::vLLM request failed: 400 Bad Request - max_tokens must be at least 1, got 0.',
+    'Langertha::Engine::vLLM request failed: 400 Bad Request - the input token count is 12',
+  ) {
+    is +Langertha::Holmgang::Target->classify_error($text), 'error', "not a context signature: $text";
   }
 };
 
@@ -101,6 +130,44 @@ subtest 'a signature past Langertha\'s 500-character cut is found' => sub {
   my $plain = Langertha::Engine::Virtual->new( rules => [ qr/./ => error( 400, $body ) ] );
   my $cut = ( $plain->chat_f( messages => $USER )->failure )[0];
   unlike $cut, qr/maximum context length/, 'control: without the target Langertha cuts it off';
+};
+
+subtest 'the uncut body when the error is built after the call (k113)' => sub {
+  plan skip_all => 'Langertha::Error not available (Langertha before 0.507)' unless $HAS_ERROR;
+  my $body = '{"error":{"detail":"' . ( 'x' x 900 ) . '","message":"This model\'s maximum context length is 32768 tokens."}}';
+
+  my $control = Holmgang::LateEngine->new( rules => [ qr/./ => error( 400, $body ) ] );
+  my $f = $control->chat_f( messages => $USER );
+  $control->release;
+  my $cut = ( $f->failure )[0];
+  unlike "$cut", qr/maximum context length/, 'control: built after the call, Langertha\'s text is cut';
+
+  my $engine = Holmgang::LateEngine->new( rules => [ qr/./ => error( 400, $body ) ] );
+  my $turn_f = Langertha::Holmgang::Target->new( engine => $engine )->chat_turn_f( messages => $USER );
+  ok !$turn_f->is_ready, 'the turn waits for the request';
+  $engine->release;
+  my $turn = $turn_f->get;
+  is $turn->{error_class}, 'context_exceeded', 'classified on the body of the error object';
+  like $turn->{error}, qr/\A\S+ request failed: 400 Bad Request - \{"error":\{"detail":"x+","message":"This model's maximum context length is 32768 tokens\."\}\}\z/,
+    'the error text carries the whole body, once';
+};
+
+subtest 'the kind Langertha read off a provider code (k114)' => sub {
+  plan skip_all => 'Langertha::Error not available (Langertha before 0.507)' unless $HAS_ERROR;
+  my $T = 'Langertha::Holmgang::Target';
+  my $error = sub {
+    my ( $status, $body ) = @_;
+    return Langertha::Error->new(
+      message  => "Langertha::Engine::Mistral request failed: $status Bad Request - $body",
+      response => HTTP::Response->new( $status, 'Bad Request', [ 'Content-Type' => 'application/json' ], $body ),
+    );
+  };
+  my $mistral = $error->( 400, '{"object":"error","message":"Too many tokens","type":"invalid_request_error","param":null,"code":"3059"}' );
+  is $mistral->kind, 'context_exceeded', 'control: Langertha names the kind';
+  is $T->classify_error("$mistral"), 'error', 'control: the text alone has no signature';
+  is $T->classify_error($mistral), 'context_exceeded', 'the object: context_exceeded';
+  is $T->classify_error( $error->( 400, '{"error":{"message":"bad request","type":"invalid_request_error"}}' ) ), 'error',
+    'an object without a kind or a signature: error';
 };
 
 subtest 'variant settings go into every request and win' => sub {

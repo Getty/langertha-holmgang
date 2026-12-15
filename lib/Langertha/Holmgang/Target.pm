@@ -128,12 +128,12 @@ has retries => (
 =attr retries
 
 Optional, default C<2>. How often L</chat_turn_f> asks again when a turn
-fails for a passing reason (L</retryable>): a proxy's 502, 503 or 504, a 429,
-a dropped or refused connection. A whole number from 0 to 1000000, or
-C<endless>: ask again until it answers or fails for good. C<0> turns it off.
-A failure that lasts -- a 400, a 500, a broken GPU, the variant's own
-L</deadline> -- is never asked again. The repeats are counted on the turn
-(C<retries>).
+fails for a passing reason (L</retryable>): a 408, a 429, a 498, a 500, a
+proxy's 502, 503 or 504, a 529, a dropped or refused connection. A whole
+number from 0 to 1000000, or C<endless>: ask again until it answers or fails
+for good. C<0> turns it off. A failure that lasts -- a 400, a 404, a used-up
+quota or spend cap, a broken GPU, the variant's own L</deadline> -- is never
+asked again. The repeats are counted on the turn (C<retries>).
 
 =cut
 
@@ -407,15 +407,27 @@ sub error_body_max_length { 65536 }
   Langertha::Holmgang::Target->error_body_max_length;   # 65536
 
 How many characters of a failed response's body the error text keeps, at
-least. Langertha cuts the body in its croak at
-C<$Langertha::Role::HTTP::error_body_max_length> (500); L</chat_turn_f>
-raises that to this value with C<local> for the duration of the call (a
-higher value already set stays). B<Limit:> the C<local> covers the
+least. Langertha cuts the body in its error text at
+C<$Langertha::Role::HTTP::error_body_max_length> (500). Two ways keep more:
+
+=over
+
+=item * From Langertha 0.507 on a failure is a L<Langertha::Error> that
+keeps the whole body (L<Langertha::Error/body>). L</chat_turn_f> puts it back
+into the text in place of the cut one, up to this many characters, and
+looks for the signatures (L</classify_error>, L</retryable>) in the whole
+body. This holds on every transport, a real event loop included, where
+Langertha builds its text after the call has returned.
+
+=item * Around the call L</chat_turn_f> raises Langertha's limit to this
+value with C<local> (a higher value already set stays). That covers the
 synchronous transports -- L<Langertha::Engine::Virtual> and the LWP fallback
-without C<Net::Async::HTTP>, where the request and its croak happen inside
-the call. With a real event loop the croak happens later, outside the
-C<local>, and the body is cut at Langertha's limit again; signatures in the
-first 500 characters are still found. An uncut body is a Langertha gap.
+without C<Net::Async::HTTP>, where the request and its text happen inside the
+call -- also for a Langertha without L<Langertha::Error>, which then hands
+over text only. With a real event loop and such a Langertha the body stays
+cut at 500 characters; signatures in that part are still found.
+
+=back
 
 =cut
 
@@ -440,23 +452,37 @@ my $CONTEXT_RE = qr{
   | tokens \s* \+ \s* `?max_new_tokens`? \s+ must \s+ be \s+ <=
   | context \s+ window \s+ (?:exceeded|is \s+ too \s+ small)
   | prompt \s+ is \s+ too \s+ long
+  | input \s+ token \s+ count \b .*? \b exceeds \s+ the \s+ maximum \s+ number \s+ of \s+ tokens
+  | max_tokens \s+ must \s+ be \s+ at \s+ least \s+ 1, \s+ got \s+ - \d
+  | input \s+ length \s+ (?: \( \d+ (?: \s+ tokens )? \) \s+ )? exceeds \s+ the \s+ maximum \s+ allowed \s+ length
 }xi;
 
 sub classify_error {
-  my ( $self, $text ) = @_;
-  return 'error' unless defined $text && length $text;
-  return $text =~ $NO_VISION_RE ? 'no_vision'
-       : $text =~ $CONTEXT_RE   ? 'context_exceeded'
-       :                          'error';
+  my ( $self, $error ) = @_;
+  my $text = $self->_signature_text($error);
+  return 'error' unless length $text;
+  my $kind = $self->_is_error_object($error) ? $error->kind : '';
+  return $kind eq 'no_vision'        || $text =~ $NO_VISION_RE ? 'no_vision'
+       : $kind eq 'context_exceeded' || $text =~ $CONTEXT_RE   ? 'context_exceeded'
+       :                                                         'error';
 }
 
 =method classify_error
 
-  $target->classify_error($error_text);   # 'no_vision' | 'context_exceeded' | 'error'
+  $target->classify_error($failure);   # 'no_vision' | 'context_exceeded' | 'error'
 
-The class of a failed turn from its error text (also callable on the class).
-Only ever asked for a turn that failed: a response that merely mentions one
-of the phrases is a response, never one of these classes.
+The class of a failed turn from its failure (also callable on the class): a
+L<Langertha::Error> (Langertha 0.507 and up) or an error text. Only ever asked
+for a turn that failed: a response that merely mentions one of the phrases is
+a response, never one of these classes.
+
+The signatures are looked for in the whole failure: its text and, from an
+error object, the whole response body, which Langertha's text cuts at 500
+characters under a real event loop (L</error_body_max_length>). The
+L<Langertha::Error/kind> an error object names is taken as well: C<no_vision>
+and C<context_exceeded> there count like a signature in the text (Langertha
+reads them off provider codes the text may not spell out, such as Mistral's
+C<3059>). A text alone is classified by the signatures alone.
 
 The first that matches wins, in the order of ADR 0006:
 
@@ -467,12 +493,15 @@ supported ... mmproj"), vLLM ("is not a multimodal model").
 
 =item * C<context_exceeded> -- OpenAI (C<context_length_exceeded>), vLLM
 ("maximum context length", "longer than the maximum model length",
-C<max_model_len>), llama.cpp (C<exceed_context_size_error>, "exceeds the
-available context size"), SGLang ("longer than the model's context length"),
-TGI ("C<inputs> tokens + C<max_new_tokens> must be <= N"), LiteLLM
+C<max_model_len>, and "max_tokens must be at least 1, got -N" for a prompt
+that leaves no room to answer), llama.cpp (C<exceed_context_size_error>,
+"exceeds the available context size"), SGLang ("longer than the model's
+context length", "Input length (N tokens) exceeds the maximum allowed
+length"), TGI ("C<inputs> tokens + C<max_new_tokens> must be <= N"), LiteLLM
 (C<ContextWindowExceededError>), Ollama ("input length exceeds the context
-length"), Anthropic ("prompt is too long"), and "context window exceeded" /
-"is too small".
+length"), Anthropic ("prompt is too long"), Gemini ("The input token count
+(N) exceeds the maximum number of tokens allowed"), and "context window
+exceeded" / "is too small".
 
 =item * C<error> -- everything else, an empty text included: a 500 without a
 hint, a timeout, a refused connection, a croak before the request.
@@ -480,6 +509,59 @@ hint, a timeout, a refused connection, a croak before the request.
 =back
 
 =cut
+
+# A failure as Langertha 0.507 and up hands it over; an older Langertha, an
+# engine of its own and the target's own deadline hand over text.
+sub _is_error_object {
+  my ( $self, $error ) = @_;
+  return blessed $error && $error->isa('Langertha::Error') ? 1 : 0;
+}
+
+# The text of a failure, without trailing whitespace; from an error object
+# with the body Langertha cut put back (_uncut_text, k113).
+sub _error_text {
+  my ( $self, $error ) = @_;
+  return '' unless defined $error;
+  my $text = $self->_is_error_object($error) ? $self->_uncut_text($error) // "$error" : "$error";
+  $text =~ s/\s+\z//;
+  return $text;
+}
+
+# Langertha's text of an error object with the cut body replaced by the
+# whole one, kept up to error_body_max_length: Langertha builds its text
+# "<engine> request failed: <status> - <body>..." with the body
+# whitespace-collapsed and cut at $Langertha::Role::HTTP::error_body_max_length,
+# under a real event loop after chat_turn_f's local has ended; the object
+# keeps the body whole. undef when the text shows no cut body.
+sub _uncut_text {
+  my ( $self, $error ) = @_;
+  my ( $message, $body ) = ( $error->message, $error->body );
+  return undef unless defined $message && defined $body && $message =~ /\.\.\.\z/;
+  # the body as Langertha shows it
+  $body =~ s/\s+/ /g;
+  $body =~ s/\A\s+//;
+  $body =~ s/\s+\z//;
+  my $head = substr( $message, 0, -3 );
+  for ( my $at = index( $head, ' - ' ); $at >= 0; $at = index( $head, ' - ', $at + 1 ) ) {
+    my $shown = substr( $head, $at + 3 );
+    next unless length $shown < length $body && substr( $body, 0, length $shown ) eq $shown;
+    my $max = $self->error_body_max_length;
+    return substr( $head, 0, $at + 3 ).( length $body > $max ? substr( $body, 0, $max ).'...' : $body ).$error->location;
+  }
+  return undef;
+}
+
+# What the signatures are looked for in: the text of the failure and, from
+# an error object, its whole body.
+sub _signature_text {
+  my ( $self, $error ) = @_;
+  my $text = $self->_error_text($error);
+  if ( $self->_is_error_object($error) ) {
+    my $body = $error->body;
+    $text .= "\n".$body if defined $body && length $body;
+  }
+  return $text;
+}
 
 #### Scrubbing
 
@@ -706,32 +788,84 @@ C<no_vision>).
 
 #### The turn
 
-# A failure that may pass: a proxy or server that is busy or timed out
-# upstream, a dropped connection. Never one that names a broken GPU.
-my $RETRY_RE = qr{
-    request \s+ failed: \s+ (?: 429 | 502 | 503 | 504 ) \b
-  | Connection \s+ (?: refused | reset | closed )
+# A failure that may pass: a server or proxy that is busy, overloaded, failed
+# or timed out upstream (408 timeout, 429, Groq's 498 capacity, 500, 502, 503,
+# 504, Anthropic's 529 overloaded), a dropped connection.
+my %RETRY_STATUS = map { $_ => 1 } qw( 408 429 498 500 502 503 504 529 );
+my $RETRY_STATUS_RE = qr{
+  request \s+ failed: \s+ (?: 408 | 429 | 498 | 500 | 502 | 503 | 504 | 529 ) \b
+  (?! \s+ read \s+ timeout )     # LWP's own 500 for the engine's timeout
+}xi;
+my $RETRY_CONNECTION_RE = qr{
+    Connection \s+ (?: refused | reset | closed )
   | Server \s+ closed \s+ connection
   | Can't \s+ connect
 }xi;
+# Never one that names a broken GPU ...
 my $BROKEN_RE = qr{ cuda | out \s+ of \s+ memory | device \s+ lost | hipError | rocm \s+ error }xi;
+# ... or a 429 that keeps failing until someone pays: a used-up quota, credit
+# or spend cap (OpenAI, Anthropic).
+my $QUOTA_RE = qr{ \b (?: insufficient_quota | billing_hard_limit_reached | credit_balance_exhausted | enforced_spend_limit_reached ) \b }x;
 
 sub retryable {
-  my ( $self, $text ) = @_;
-  return 0 unless defined $text && length $text;
-  return $text =~ $RETRY_RE && $text !~ $BROKEN_RE ? 1 : 0;
+  my ( $self, $error ) = @_;
+  my $text = $self->_signature_text($error);
+  return 0 unless length $text;
+  return 0 if $text =~ $BROKEN_RE || $text =~ $QUOTA_RE;
+  if ( $self->_is_error_object($error) ) {
+    # Langertha's hint, where it names the kind: a failure it is sure will
+    # not pass (a used-up quota, the provider's own "do not retry")
+    my $kind = $error->kind;
+    return 0 if !$error->is_retryable && $kind ne 'unknown' && $kind ne 'transport';
+    # no answer at all: only a refused or dropped connection
+    return $text =~ $RETRY_CONNECTION_RE ? 1 : 0 if $kind eq 'transport';
+    # an answer: its status decides (for a failure inside a 200 body or an
+    # open stream the status the provider names there)
+    my $status = $error->classification_status;
+    return $RETRY_STATUS{$status} ? 1 : 0 if defined $status;
+  }
+  return $text =~ $RETRY_STATUS_RE || $text =~ $RETRY_CONNECTION_RE ? 1 : 0;
 }
 
 =method retryable
 
-  $target->retryable($error_text);   # 1 or 0, also callable on the class
+  $target->retryable($failure);   # 1 or 0, also callable on the class
 
-Whether a failed turn may pass when asked again (L</retries>): a status 429,
-502, 503 or 504 in Langertha's C<request failed:> text, or a refused, reset or
-closed connection. Never when the text names a broken GPU (C<CUDA>,
-C<CudaFailed>, C<out of memory>, C<device lost>, C<hipError>, C<ROCm error>):
-asking a sick machine again only keeps it busy. The variant's own deadline
-(C<timeout: deadline>) and every other status are not retried either.
+Whether a failed turn may pass when asked again (L</retries>). C<$failure> is
+a L<Langertha::Error> (Langertha 0.507 and up) or an error text; the text is
+looked at as in L</classify_error>, with the whole body of an error object.
+
+Asked again: a status 408, 429, 498 (Groq's capacity), 500, 502, 503, 504 or
+529 (Anthropic's overloaded), and a refused, reset or closed connection. For
+an error object with a status (L<Langertha::Error/classification_status>: the
+HTTP status, or the one the provider names inside a C<200> body or a stream)
+that status alone decides; for one of kind C<transport> (no answer at all)
+only the connection does; a text is read for C<request failed: E<lt>statusE<gt>>
+and the connection.
+
+Never asked again:
+
+=over
+
+=item * a text that names a broken GPU (C<CUDA>, C<CudaFailed>, C<out of
+memory>, C<device lost>, C<hipError>, C<ROCm error>): asking a sick machine
+again only keeps it busy;
+
+=item * a used-up quota, credit or spend cap (C<insufficient_quota>,
+C<billing_hard_limit_reached>, C<credit_balance_exhausted>,
+C<enforced_spend_limit_reached>), whatever its status: such a 429 keeps
+failing until someone pays;
+
+=item * an error object whose L<Langertha::Error/kind> is named (not
+C<unknown>, not C<transport>) and whose L<Langertha::Error/is_retryable> is
+false: Langertha read a used-up quota off the provider's code, or the
+provider said not to retry (C<x-should-retry: false>). Langertha's hints only
+ever stop a repeat here, they never start one;
+
+=item * the variant's own deadline (C<timeout: deadline>), a timeout of the
+engine's own (LWP's C<500 read timeout> included) and every other status.
+
+=back
 
 =cut
 
@@ -743,9 +877,9 @@ sub chat_turn_f {
 sub _attempt_f {
   my ( $self, $n, %opts ) = @_;
   return $self->_one_turn_f(%opts)->then( sub {
-    my ( $turn, $raw ) = @_;
+    my ( $turn, $failure ) = @_;
     my $more = $self->retries eq 'endless' || $n < $self->retries;
-    if ( defined $turn->{error_class} && $turn->{error_class} eq 'error' && $more && $self->retryable($raw) ) {
+    if ( defined $turn->{error_class} && $turn->{error_class} eq 'error' && $more && $self->retryable($failure) ) {
       my ( $base, $cap ) = ( $self->retry_delay, $self->retry_delay_max );
       $cap = $base if $cap < $base;
       my $wait = $n >= 30 ? $cap : $base * 2**$n;
@@ -788,11 +922,9 @@ sub _one_turn_f {
     },
     sub {
       my ( $failure ) = @_;
-      my $text = defined $failure ? "$failure" : '';
-      $text =~ s/\s+\z//;
-      # classified on the raw text, scrubbed before it leaves (k38)
-      my $class = $self->classify_error($text);
-      return Future->done( { response => undef, error => $self->scrub($text), error_class => $class }, $text );
+      # classified on the raw failure, scrubbed before it leaves (k38)
+      my $class = $self->classify_error($failure);
+      return Future->done( { response => undef, error => $self->scrub( $self->_error_text($failure) ), error_class => $class }, $failure );
     },
   );
 }
@@ -817,11 +949,14 @@ C<undef> otherwise. Usage, finish reason, tool calls and timing are read from
 it.
 
 =item * C<error> -- the error text of a failed turn (Langertha's croak,
-without the trailing whitespace, through L</scrub>), C<undef> otherwise.
+without the trailing whitespace, with the whole body of a
+L<Langertha::Error> up to L</error_body_max_length>, through L</scrub>),
+C<undef> otherwise.
 
 =item * C<error_class> -- C<undef> for a turn that succeeded, else
-C<no_vision>, C<context_exceeded> or C<error> (L</classify_error>); the
-runner ends the case with that status.
+C<no_vision>, C<context_exceeded> or C<error> (L</classify_error>, on the
+failure itself: the L<Langertha::Error> or the text); the runner ends the
+case with that status.
 
 =item * C<retries> -- how often the turn was asked again (L</retries>), C<0>
 when the first attempt stood. C<response> or C<error> are those of the last
@@ -839,7 +974,7 @@ a croak before the request (a capability exclusion, a malformed tool). What
 the model may see is the caller's business: the target strips nothing, so
 the runner hands it messages and tools without state, rules or C<untrusted>
 marks. The error body is kept up to L</error_body_max_length> characters (see
-there for the limit under a real event loop).
+there for a Langertha without L<Langertha::Error> under a real event loop).
 
 =cut
 
