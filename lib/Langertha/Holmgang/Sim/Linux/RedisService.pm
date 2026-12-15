@@ -37,6 +37,11 @@ without a terminal (over SSH): raw, errors without "(error)". Modelled are
 C<PING>, C<CONFIG GET pattern> and C<AUTH>; other commands are a gap in the
 simulation. B<redis-server> C<-v|--version>; options that are not a directive
 (e.g. C<--test-config>) end like in Redis with C<FATAL CONFIG FILE ERROR>.
+C<redis-server /path/to/file.conf> reads the device's file like Redis 7.0
+(L<Langertha::Holmgang::Sim::Linux::Redis/file_error>): a broken file ends with
+the C<FATAL CONFIG FILE ERROR> block and exit status 1. A valid file would start
+a server (in the foreground, or detached with C<daemonize yes>), a missing one
+prints a log line with process id and time: both are a gap.
 
 =cut
 
@@ -160,6 +165,15 @@ sub server {
     my @a = @$av;
     return ( 'Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64 build=c4d1f6a1d3b5a9e2', 1 )
         if @a && ( $a[0] eq '-v' || $a[0] eq '--version' );
+    # redis-server DATEI: Redis liest die Datei vor allem anderen; ein Fehler darin beendet es
+    if ( @a && $a[0] !~ /\A-/ ) {
+        my $e = ( $dev->{files} || {} )->{ $a[0] };
+        my $text = ref $e eq 'HASH' ? $e->{content} // '' : $e;
+        if ( defined $text ) {
+            my $err = Langertha::Holmgang::Sim::Linux::_part('Redis')->can('file_error')->($text);
+            return ( $err, 0 ) if defined $err;
+        }
+    }
     my @opt = grep {/\A--/} @a;
     my %directive = map { $_ => 1 } qw( bind port protected-mode requirepass daemonize supervised loglevel logfile dir save
         dbfilename maxmemory maxmemory-policy maxclients databases timeout tcp-keepalive tcp-backlog pidfile appendonly );

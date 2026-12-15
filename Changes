@@ -108,6 +108,13 @@ Revision history for Langertha-Holmgang
     would transfer (size and mtime, -c, -I; -t keeps the mtime); diff reads
     -x/-X/--exclude/--exclude-from as patterns on entry names and repeats
     the given options in each file header like GNU diff
+  - Redis simulator: typed key store (strings, lists, hashes, sets, sorted
+    sets) with KEYS, SCAN and redis-cli --scan, STRLEN, TYPE, list, hash,
+    set and sorted-set reads, WRONGTYPE and arity errors, OBJECT ENCODING
+    and COMMAND COUNT as Redis 7.0.15 answers them; LPUSH/RPUSH/HSET write
+    real lists and hashes; redis-cli -x, -r, -i and its real option table;
+    redis-server /path/file.conf reports a broken file like Redis, and the
+    configuration parser knows every 7.0.15 directive
 
 0.002     2026-11-19 18:21:03Z
   - cpanfile declares the core modules the code loads but did not list:
