@@ -1,0 +1,15 @@
+---
+class: standard
+created: 2026-12-15T06:51:14Z
+id: 140
+priority: low
+status: backlog
+tags:
+- simulator
+- bug
+title: 'PostgreSQL simulator: \du Member of, -c statements as one transaction, -x
+  record headers, system schemas, psql continues after a failed action, psql OS user'
+updated: 2026-12-15T06:51:14Z
+---
+
+Leftovers from k132 (PostgreSQL 15 as reference): \du lacks the Member of column and Bypass RLS; real psql runs several statements in one -c as one implicit transaction (VACUUM there is an error), the simulator runs them one by one; the -[ RECORD n ] header of -x is drawn differently and -tx lacks the separator between records; pg_namespace has none of the system schemas; real psql goes on to the next -c/-f action after a failed one (without ON_ERROR_STOP) and exits with the last status, the simulator stops; %BUILTIN holds binary_upgrade_set_next_attribute_versions (15.20 only) while version() says 15.8; the blank line after the last table is not modelled; Sim/Linux.pm _psql passes $AS_USER // root as the OS user and ignores the SSH login user while the psql -f read check uses the login user. Code: Sim/Linux/Postgres.pm, Sim/Linux.pm _psql.
