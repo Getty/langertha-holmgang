@@ -14,9 +14,14 @@
 #  (c) the mock runs of every case (reference solution, text only) give
 #      identical results, sent requests included;
 #  (d) `holmgang export-yaml` of the DSL suite writes format 2 that loads, has
-#      the DSL suite's digest and gives identical mock results again.
-# The digest of the DSL suite differs from the original's by design: it is the
-# digest of its export (ADR 0007 amendment k19), not of the original's files.
+#      the DSL suite's digest and gives identical mock results again;
+#  (e) the original is format 2 (suite.yaml), not the DSL suite found a second
+#      time, and the DSL suite's digest is its export's (ADR 0007 amendment k19),
+#      not the original's files': the two digests agree exactly when the
+#      original's suite.yaml and case files are the export's bytes -- an original
+#      that is itself the export has the DSL suite's digest, the stronger result
+#      (k81). Before k81 the digests had to differ, which failed on exactly that
+#      original.
 use strict;
 use warnings;
 use Test::More;
@@ -76,6 +81,17 @@ sub mock {
   };
 }
 
+# the files a format 2 digest is taken over -- suite.yaml and cases/*.yaml --
+# by name and bytes, as one text to compare (never printed)
+sub digest_files {
+  my ( $dir ) = @_;
+  my $d = path($dir);
+  return join "\0", map { $_->[0], $_->[1]->slurp_raw }
+    [ 'suite.yaml', $d->child('suite.yaml') ],
+    map { [ 'cases/'.$_->basename, $_ ] } sort { $a->basename cmp $b->basename }
+    grep { $_->basename =~ /\.yaml\z/ && -f $_ } $d->child('cases')->children;
+}
+
 sub same_runs {
   my ( $got, $want, $what ) = @_;
   for my $i ( 0 .. $#{ $want->cases } ) {
@@ -94,12 +110,13 @@ for my $dir ( @dirs ) {
     ok( $p, '(a) the DSL suite loads, lint green' ) or return refused($@);
     my $ydir = eval { $loader->locate( $roots, $id ) };
     ok( $ydir, 'the format 2 original found' ) or return;
+    # (e) a suite.pl found again would compare the DSL suite with itself
+    ok( -f path( $ydir, 'suite.yaml' ), '(e) the original is format 2, not the DSL suite itself' ) or return;
     my $y = $loader->load($ydir);
 
     # (b)
     ok( same( { map { $_ => $p->$_ } @HEAD }, { map { $_ => $y->$_ } @HEAD }), '(b) suite head identical' );
     ok( same( [ map { $_->id } @{ $p->cases } ], [ map { $_->id } @{ $y->cases } ]), '(b) same cases in the same order' );
-    isnt( $p->digest, $y->digest, 'digests differ: the DSL digest is its export\'s (k19)' );
     for my $i ( 0 .. $#{ $y->cases } ) {
       my ( $cy, $cp ) = ( $y->cases->[$i], $p->cases->[$i] );
       my $cid = $cy->id;
@@ -126,6 +143,8 @@ for my $dir ( @dirs ) {
     ok( $x, '(d) the export loads, lint green' ) or return refused($@);
     ok( -f $out->child( $id, 'suite.yaml' ), '(d) ... as format 2' );
     is( $x->digest, $p->digest, '(d) the export has the DSL suite\'s digest' );
+    is( $p->digest eq $y->digest ? 1 : 0, digest_files( $out->child($id) ) eq digest_files($ydir) ? 1 : 0,
+      '(e) the digests agree exactly when the original is the export byte for byte' );
     ok( same( [ map { $_->id } @{ $x->cases } ], [ map { $_->id } @{ $y->cases } ]), '(d) same cases in the same order' );
     same_runs( $x, $y, '(d) export against the original' );
   };

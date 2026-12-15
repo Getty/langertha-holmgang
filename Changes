@@ -124,6 +124,9 @@ Revision history for Langertha-Holmgang
     format 2 loads for true/false: a DSL suite and its YAML twin now have the
     same structure, and `equals => JSON::PP::true` loads (it was refused as a
     reference)
+  - t/acceptance_dsl.t: an original that is the DSL suite's own export (same
+    digest) passes; the original must be format 2, and the digests agree
+    exactly when its files are the export's bytes
 
 0.002     2026-11-19 18:21:03Z
   - cpanfile declares the core modules the code loads but did not list:
