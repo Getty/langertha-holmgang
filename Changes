@@ -120,6 +120,10 @@ Revision history for Langertha-Holmgang
     the API (an unknown field is a gap); get --raw returns API JSON; config
     get-contexts, describe endpoints, diff -f and a go-template subset;
     endpoints and replicasets in -o json and yaml
+  - The case DSL stores booleans (JSON::PP::true, ...) as the Perl booleans
+    format 2 loads for true/false: a DSL suite and its YAML twin now have the
+    same structure, and `equals => JSON::PP::true` loads (it was refused as a
+    reference)
 
 0.002     2026-11-19 18:21:03Z
   - cpanfile declares the core modules the code loads but did not list:

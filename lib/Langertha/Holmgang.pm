@@ -11,6 +11,7 @@ use warnings;
 our $VERSION = '0.003';
 
 use Carp qw( croak );
+use JSON::MaybeXS ();
 use Moose::Exporter;
 use Path::Tiny qw( path );
 use Scalar::Util qw( blessed );
@@ -391,8 +392,9 @@ sub excerpt {
 #### closing a suite
 
 # a defensive deep copy of what the blocks recorded, in format 2 terms: a qr//
-# becomes its string form, run/put become calls of the one tool with that
-# simulator
+# becomes its string form, a boolean object (JSON::PP::true ...) the Perl
+# boolean YAML::XS loads for true/false (k81), run/put become calls of the one
+# tool with that simulator
 sub _finish {
   my ( $data, $tools ) = @_;
   my %by_sim;
@@ -405,6 +407,7 @@ sub _finish {
 sub _walk {
   my ( $d, $sim ) = @_;
   return "$d" if re::is_regexp($d);
+  return $d ? !!1 : !!0 if JSON::MaybeXS::is_bool($d);
   if ( blessed $d && $d->isa('Langertha::Holmgang::_Pending') ) {
     my $names = $sim->{ $d->{simulator} } || [];
     die sprintf( "%s: the suite needs exactly one tool with simulator %s, it has %d at %s line %d.\n",
@@ -696,7 +699,9 @@ One entry of C<alternatives>, of C<wrong_solutions>.
 
 A call, C<< { tool, args } >>. In C<calls> and C<not_called> the arguments
 are patterns, as in format 2. A parameter of C<type: boolean> takes a
-boolean (C<JSON::PP::true>), not C<1>.
+boolean (C<JSON::PP::true>), not C<1>. Every boolean in a suite, here or
+anywhere else, is stored as the Perl boolean format 2 loads for C<true> and
+C<false>, so a DSL suite and its YAML twin hold the same structure.
 
 =item C<run HOST =E<gt> COMMAND>, C<put HOST =E<gt> PATH =E<gt> CONTENT>
 
