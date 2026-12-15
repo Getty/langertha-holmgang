@@ -1,0 +1,29 @@
+---
+class: standard
+completed: 2026-12-15T06:41:42Z
+created: 2026-12-15T06:01:43Z
+id: 137
+priority: medium
+started: 2026-12-15T06:03:58Z
+status: done
+tags:
+- report
+- bug
+title: 'Report: redact base64 and data: URLs in tool arguments (calls[].args) instead
+  of refusing the report'
+updated: 2026-12-15T06:41:42Z
+---
+
+Found in k119. A tool argument holding raw base64 or a data: URL (e.g. write_file with a base64 body) still refuses the whole report - the failure k90 fixed for the answer, k94 for diff sides and k119 for the transcript. Use the one redaction helper (Report::_redaction): the text becomes null and the repetition names it under redacted (path, kind, sha256, bytes). Also still refused: a transcript hash key that is itself base64-like, and a plain tool argument named image_url (Anthropic input) holding a data: URL; path elements in redacted.transcript are typed any. Needs an ADR 0006 amendment line for the new redacted entry. Done when a mock run whose model writes a base64 body via a tool gives a report with the redaction and a test covers it.
+
+2026-12-15 06:04 Started in worktree k137-args (branch from b656220, the k119 chain). Plan: red tests first (mock run writing a base64 body via a tool; report build; merge), then calls[].args through Report::_redaction.
+
+2026-12-15 06:08 Probed on b656220: (1) calls[].args with a base64 body or data: URL refuses add_run (confirmed). (2) transcript key base64-like: with a plain value it is written unchecked (_any never checks keys); only when the value under it is redacted the report is refused, via redacted.transcript[].path typed any. (3) Anthropic tool_use input { image_url => 'data:...' } refused: _redact_texts stops at any hash with an image_url key. Writing red tests next.
+
+2026-12-15 06:16 Red tests written and red for the right reason (add_run refuses calls[0].args.content base64): t/report/build.t (k137 calls subtest, k137 transcript image_url/key subtest), t/report/merge.t (k137 subtest), t/batch.t (mock run whose model writes a base64 body via a handler tool). Code in Report.pm: _calls walks calls[].args through _redact_texts (blocks => 0) -> null + redacted.calls [ {path => [i,'args',...], kind, sha256, bytes} ], all via _redaction; call.args spec { type any, blocks => 0 } so _any does not refuse a hash for its keys alone in args (write and read agree); _redact_texts stops at image_url only for OpenAI parts (type image_url|input_image); redaction path segments typed 'key' (index or key, not tested as text). Targeted prove running.
+
+2026-12-15 06:16 fertig zur Prüfung (worktree k137-args, branch from b656220, uncommitted). Report.pm: calls[].args redacted through _redaction (null + redacted.calls, path [i,'args',...]); args are model data, no provider-block refusal by key in them (write and read); transcript stops at image_url only for OpenAI parts (type image_url|input_image); redaction path segments are keys/indices, not tested as text (a base64-like key no longer refuses via the path; keys themselves stay unchecked as before). Tests: build.t (2 claims dropped: data: URL / base64 in call args no longer refused; new claim: openai input_image refused; 2 new k137 subtests), merge.t k137, batch.t k137 (mock run, request unchanged, resume, merge). PERL5LIB=../langertha/lib prove -lr t/report t/cli t/batch.t t/images.t t/runner.t: Files=16, Tests=531, PASS, nothing skipped. Full suite not run (brief). Needs ADR 0006 amendment k137 (main agent). Residual findings: (1) OpenAI-wire transcript tool_calls arguments are one JSON string: a base64 body inside it is neither redacted nor refused (anchored base64 rule) and stays in a kept transcript; (2) hash keys are never tested by the image rule; (3) a tool_use input key named inline_data/inlineData/b64_json or source{type base64} in the transcript is still refused; (4) still refused when model-derived: calls[].tool, sim_gap texts, rules[].reason, error.
+
+2026-12-15 06:41 Committed 9a5f5b7 on main (ff-only from k137-args). Full suite on 9a5f5b7 green: 137 files, 4726 tests, PASS; only env-gated t/acceptance_dsl.t, t/sandbox_docker.t, t/sim/denken_vectors.t skipped. Residual findings (OpenAI-wire tool_calls arguments string, hash keys unchecked, inline_data/b64_json/source base64 in tool_use input, model-derived calls[].tool/sim_gap/rules[].reason/error) go to k138.
+
+Landed as 9a5f5b7
