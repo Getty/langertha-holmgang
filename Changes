@@ -119,7 +119,13 @@ Revision history for Langertha-Holmgang
     json, yaml, jsonpath and custom-columns; --field-selector filters like
     the API (an unknown field is a gap); get --raw returns API JSON; config
     get-contexts, describe endpoints, diff -f and a go-template subset;
-    endpoints and replicasets in -o json and yaml
+    endpoints and replicasets in -o json and yaml; get KIND without a name
+    is a List under -o json|yaml even for one object; a table over several
+    names or kinds prints the found ones and the NotFound errors after
+    them; get nodes NAME shows only that node; namespaces, nodes and events
+    in API form (-o json|yaml, get --raw); a name together with -l or
+    --field-selector is kubectl's error; config use-context|use switches
+    the current context of the same cluster
   - The case DSL stores booleans (JSON::PP::true, ...) as the Perl booleans
     format 2 loads for true/false: a DSL suite and its YAML twin now have the
     same structure, and `equals => JSON::PP::true` loads (it was refused as a

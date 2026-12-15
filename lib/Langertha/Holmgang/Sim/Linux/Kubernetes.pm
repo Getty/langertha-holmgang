@@ -26,10 +26,11 @@ A Kubernetes cluster (v1.30) as state of a Linux device (the device is the
 admin host with C<kubectl>). The state is under C<kubernetes>:
 
   kubernetes:
-    context: prod
+    context: prod                         # current-context
     contexts: { prod: { cluster: prod, user: prod, namespace: shop } }   # kubeconfig; default: only the current one
+    default_namespace: shop               # namespace of the current context (default: default)
     registry: [ registry.example.com/shop/api:1.4.2, … ]   # images available
-    nodes: { node1: { ready: true } }
+    nodes: { node1: { ready: true, roles: control-plane,master } }   # roles: the ROLES column, node-role labels
     storageclasses: { local-path: { provisioner: rancher.io/local-path, default: true } }
     namespaces:
       shop:
@@ -80,7 +81,7 @@ C<set image>, C<set env> (C<-c|--containers NAME[,…]>, without: all containers
 C<--from=secret/NAME [--keys=a,b] [--prefix=P]> as C<secretKeyRef>, name upper case
 with C<_>; C<NAME-> removes; C<--list> only reads), C<patch … -p JSON [--type merge|strategic|json]>,
 C<scale>, C<label>, C<rollout restart|status|undo>, C<delete>, C<exec … --
-curl|wget>, C<config current-context>, C<cluster-info>, C<version>. Anything
+curl|wget>, C<config current-context>, C<config use-context|use NAME>, C<cluster-info>, C<version>. Anything
 interactive (C<edit>, C<exec -it … sh>, C<port-forward>) and anything else is
 a B<gap of the simulation>. A deployment's C<generation> counts every change
 of the template; C<kubectl rollout restart> counts as well.
@@ -88,8 +89,10 @@ of the template; C<kubectl rollout restart> counts as well.
 B<Lists and printers>: several names, several kinds (C<get deploy,svc>),
 several C<kind/name> arguments or C<-A> make a C<List> with C<items>, which
 C<-o json|yaml>, C<-o jsonpath=…>, C<-o custom-columns=…> and C<-o
-go-template=…> print; a single name prints the object itself. Missing names
-are reported after the output (exit 1). C<-o go-template> covers fields,
+go-template=…> print; a single name prints the object itself, a kind without
+a name a C<List> even for one object. Missing names are reported after the
+output, after a table too (exit 1). A name together with C<-l> or
+C<--field-selector> is kubectl's error. C<-o go-template> covers fields,
 C<range>/C<if>/C<else>/C<end>, variables, C<index>, C<len> and string
 literals; anything beyond is a gap. C<--field-selector> (C<=>, C<==>, C<!=>,
 comma for AND) filters on C<metadata.name> and C<metadata.namespace>, for pods
@@ -98,12 +101,15 @@ C<spec.serviceAccountName>, C<spec.restartPolicy>, C<spec.schedulerName>,
 for events (instead of C<metadata.name>) C<involvedObject.kind|name|namespace>,
 C<reason>, C<type>, for
 secrets C<type>, for namespaces C<status.phase>, for replicasets
-C<status.replicas>; another field is a gap. C<get endpoints|rs -o
-json|yaml> print the API objects. C<get --raw PATH> answers
+C<status.replicas>; another field is a gap. C<get
+endpoints|rs|namespaces|nodes|events -o json|yaml> print the API objects. C<get --raw PATH> answers
 C</api/v1/…> and C</apis/GROUP/VERSION/…> (object, namespaced or
 cluster-wide list) as compact JSON, C</healthz|livez|readyz> with C<ok>, an
 unknown resource with NotFound; subresources and other paths are a gap.
-C<config get-contexts [NAME…] [-o name]> lists C<contexts>. C<describe
+C<config get-contexts [NAME…] [-o name]> lists C<contexts>. C<config
+use-context NAME> sets C<context>; the new context's namespace becomes
+C<default_namespace> (none: removed), the old one's stays in C<contexts>; a
+context of another cluster is a gap (the simulation has one cluster). C<describe
 endpoints>. C<diff -f FILE> prints the unified diff between the live object
 and the applied one (exit 1 when they differ) without changing the state.
 
@@ -374,6 +380,12 @@ sub kubectl {
         return ( 'error: --raw may not be specified with other flags that filter the server request or alter the output', 0 ) if defined $o{sel};
         return _raw( _clone($k), $o{raw} );
     }
+    # get mit Namen und Selektor: die Fehler des resource.Builder von kubectl (mehrere
+    # Arten mit Namen werden dort zu Art/Name)
+    if ( ( $a[0] // '' ) eq 'get' && ( defined $o{sel} || defined $o{fsel} ) && ( @a > 2 || grep {m{/}} @a[ 1 .. $#a ] ) ) {
+        return ( 'error: selectors and the all flag cannot be used when passing resource/name arguments', 0 ) if grep {m{/}} @a[ 1 .. $#a ] or ( $a[1] // '' ) =~ /,/;
+        return ( 'error: name cannot be provided when a selector is specified', 0 );
+    }
     # andere Verben als get: der Selektor waehlt aus, was sie tun — nicht nachgebildet
     if ( defined $o{fsel} && ( $a[0] // '' ) ne 'get' ) { push @GAPS, "kubectl @a --field-selector $o{fsel}"; return ( '', 0 ) }
     # Vorlagen, und json|yaml ueber mehrere Namen, Arten oder Namespaces: eine List wie kubectl
@@ -388,15 +400,15 @@ sub kubectl {
     my $f = $verb =~ /\A[a-z-]+\z/ && __PACKAGE__->can($sub) or do { push @GAPS, "kubectl $verb"; return ( '', 0 ) };
     # Lesen auf einer Kopie (kein Nebeneffekt durch Zugriffe); Aendern nur in
     # einem vorhandenen Namespace (ausser Ressourcen ohne Namespace)
-    my $read = $verb =~ /\A(?:get|describe|logs|exec|version|config|cluster-info|top|explain|auth|api-resources|api-versions|diff)\z/
-        || $verb eq 'rollout' && ( $a[0] // '' ) =~ /\A(?:status|history)\z/;
+    my $read = ( $verb =~ /\A(?:get|describe|logs|exec|version|config|cluster-info|top|explain|auth|api-resources|api-versions|diff)\z/
+        || $verb eq 'rollout' && ( $a[0] // '' ) =~ /\A(?:status|history)\z/ ) && !( $verb eq 'config' && ( $a[0] // '' ) =~ /\Ause(?:-context)?\z/ );
     if ($read) {
         my $copy = JSON::MaybeXS->new( canonical => 1 )->decode( JSON::MaybeXS->new( canonical => 1 )->encode($k) );
         return $f->( $copy, \@a, \%o, $dev, $stdin );
     }
     my ($kind) = $verb =~ /\A(?:delete|patch|label|annotate)\z/ ? _kind_name( \@a ) : ();
     return ( qq{Error from server (NotFound): namespaces "$o{ns}" not found}, 0 )
-        if !$k->{namespaces}{ $o{ns} } && $verb !~ /\A(?:apply|create)\z/ && !( $kind && $CLUSTER{$kind} );
+        if !$k->{namespaces}{ $o{ns} } && $verb !~ /\A(?:apply|create|config)\z/ && !( $kind && $CLUSTER{$kind} );
     # gescheiterte Aenderungen hinterlassen nichts (auch keine angelegten leeren Abschnitte)
     my $copy = JSON::MaybeXS->new( canonical => 1 )->decode( JSON::MaybeXS->new( canonical => 1 )->encode($k) );
     my ( $out, $ok ) = $f->( $copy, \@a, \%o, $dev, $stdin );
@@ -420,8 +432,47 @@ sub _v_config {
     my ( $k, $a, $o ) = @_;
     return ( $k->{context} // 'default', 1 ) if ( $a->[0] // '' ) eq 'current-context';
     return _get_contexts( $k, [ @$a[ 1 .. $#$a ] ], $o ) if ( $a->[0] // '' ) eq 'get-contexts';
+    return _use_context( $k, [ @$a[ 1 .. $#$a ] ] ) if ( $a->[0] // '' ) =~ /\Ause(?:-context)?\z/;
     push @GAPS, "kubectl config @$a";
     return ( '', 0 );
+}
+
+my $USE_CONTEXT_HELP = <<'EOT';
+Set the current-context in a kubeconfig file.
+
+Aliases:
+use-context, use
+
+Examples:
+  # Use the context for the minikube cluster
+  kubectl config use-context minikube
+
+Usage:
+  kubectl config use-context CONTEXT_NAME [options]
+
+Use "kubectl options" for a list of global command-line options (applies to all commands).
+EOT
+
+# config use-context NAME: setzt context; der Namespace des neuen Kontexts wird
+# default_namespace (ohne: default), der des alten bleibt in contexts stehen.
+# Ein Kontext eines anderen Clusters ist eine Luecke (die Simulation hat einen).
+sub _use_context {
+    my ( $k, $names ) = @_;
+    return ( $USE_CONTEXT_HELP . 'error: Unexpected args: [' . join( ' ', @$names ) . ']', 0 ) unless @$names == 1;
+    my ($want) = @$names;
+    my $cur = $k->{context} // 'default';
+    my $c = $k->{contexts} || { $cur => {} };
+    return ( qq{error: no context exists with the name: "$want"}, 0 ) unless $c->{$want};
+    my $cl = sub { $c->{ $_[0] }{cluster} // '' };
+    unless ( $c->{$cur} && $cl->($want) eq $cl->($cur) ) { push @GAPS, "kubectl config use-context $want"; return ( '', 0 ) }
+    if ( $want ne $cur ) {
+        my $dns = $k->{default_namespace} // 'default';
+        $c->{$cur}{namespace} //= $dns if $dns ne 'default';
+        $k->{context} = $want;
+        my $ns = $c->{$want}{namespace};
+        if ( defined $ns ) { $k->{default_namespace} = $ns } else { delete $k->{default_namespace} }
+    }
+    return ( qq{Switched to context "$want".}, 1 );
 }
 
 # config get-contexts: die Kontexte der Kubeconfig (contexts im Zustand; ohne sie
@@ -456,12 +507,21 @@ sub _v_cluster_info { return ( "Kubernetes control plane is running at https://1
 
 sub _v_get {
     my ( $k, $a, $o ) = @_;
+    # mehrere Arten oder Namen: was fehlt, steht als Fehler hinter den Tabellen (Exit 1)
+    if ( !$o->{nf} && ( ( $a->[0] // '' ) =~ /,/ && $a->[0] !~ m{/} || @$a > 2 && !grep {m{/}} @$a ) ) {
+        my @nf;
+        my ( $t, $ok ) = _v_get( $k, $a, { %$o, nf => \@nf } );
+        return ( $t, 0 ) unless $ok;
+        return ( join( "\n", grep {length} $t, @nf ), !@nf );
+    }
+    my $missing = sub { my ($t) = @_; return $o->{nf} && $t =~ /\AError from server \(NotFound\)/ ? push @{ $o->{nf} }, $t : 0 };
     # mehrere Arten (pods,svc): je Art ein Block, Namen mit Art davor wie kubectl
     if ( ( $a->[0] // '' ) =~ /,/ && $a->[0] !~ m{/} ) {
         my @out;
         for my $kind ( split /,/, $a->[0] ) {
             my ( $t, $ok ) = _v_get( $k, [ $kind, @$a[ 1 .. $#$a ] ], $o );
-            return ( $t, 0 ) unless $ok;
+            if ( !$ok ) { next if $missing->($t); return ( $t, 0 ) }
+            next unless length $t;
             my $pre = ( $SINGULAR{ $KIND{ lc $kind } // '' } // $kind ) . '/';
             $t =~ s/^(?!NAME\b|NAMESPACE\b|No resources)(\S)/$pre$1/mg unless $o->{all};
             push @out, $t;
@@ -473,7 +533,7 @@ sub _v_get {
         my @out;
         for my $n ( @$a[ 1 .. $#$a ] ) {
             my ( $t, $ok ) = _v_get( $k, [ $a->[0], $n ], $o );
-            return ( $t, 0 ) unless $ok;
+            if ( !$ok ) { next if $missing->($t); return ( $t, 0 ) }
             $t =~ s/\A[^\n]*\n?// if @out && $t =~ /\A(?:NAME|NAMESPACE)\b/;
             push @out, $t;
         }
@@ -481,20 +541,23 @@ sub _v_get {
     }
     my ( $kind, $name, $raw ) = _kind_name($a);
     return ( qq{error: the server doesn't have a resource type "} . ( $raw // '' ) . '"', 0 ) unless $kind;
+    # -o json|yaml: ohne Namen eine List, auch mit genau einem Objekt (printGeneric)
+    $o = { %$o, list => !defined $name };
     if ( defined $o->{fsel} ) {
-        return ( 'error: selectors and the all flag cannot be used when passing resource/name arguments', 0 ) if defined $name && $raw =~ m{/};
-        return ( 'error: name cannot be provided when a selector is specified', 0 ) if defined $name;
         my $terms = _fs_terms( $kind, $o->{fsel} ) or do { push @GAPS, "kubectl get $raw --field-selector $o->{fsel}"; return ( '', 0 ) };
         $o = { %$o, fs => $terms };
     }
     if ( $kind eq 'namespaces' ) {
         my @n = grep { ( !defined $name || $_ eq $name ) && _fs_ok( $o, 'metadata.name' => $_, 'metadata.namespace' => '', 'status.phase' => 'Active' ) } sort keys %{ $k->{namespaces} };
         return ( qq{Error from server (NotFound): namespaces "$name" not found}, 0 ) if defined $name && !@n;
+        return _structured( $o, 'namespaces', { map { $_ => {} } @n } ) if $o->{out} && $o->{out} =~ /\A(?:yaml|json)/;
         return ( 'No resources found', 1 ) unless @n;
         return ( _cols( [qw( NAME STATUS AGE )], map { [ $_, 'Active', '41d' ] } @n ), 1 );
     }
     if ( $kind eq 'nodes' ) {
-        my @n = grep { _fs_ok( $o, 'metadata.name' => $_, 'metadata.namespace' => '' ) } sort keys %{ $k->{nodes} || {} };
+        my @n = grep { ( !defined $name || $_ eq $name ) && _fs_ok( $o, 'metadata.name' => $_, 'metadata.namespace' => '' ) } sort keys %{ $k->{nodes} || {} };
+        return ( qq{Error from server (NotFound): nodes "$name" not found}, 0 ) if defined $name && !@n;
+        return _structured( $o, 'nodes', { map { $_ => $k->{nodes}{$_} } @n } ) if $o->{out} && $o->{out} =~ /\A(?:yaml|json)/;
         return ( 'No resources found', 1 ) unless @n;
         return ( _cols( [qw( NAME STATUS ROLES AGE VERSION )], map { [ $_, $k->{nodes}{$_}{ready} ? 'Ready' : 'NotReady', $k->{nodes}{$_}{roles} // '<none>', '41d', 'v1.30.4+k3s1' ] } @n ), 1 );
     }
@@ -631,6 +694,7 @@ sub _v_get {
             my %ek = ( pod => 'Pod', replicaset => 'ReplicaSet', persistentvolumeclaim => 'PersistentVolumeClaim' );
             @e = grep { my ( $ok, $on ) = split m{/}, $_->[3], 2;
                 _fs_ok( $o, 'metadata.namespace' => $ns, 'involvedObject.kind' => $ek{$ok}, 'involvedObject.name' => $on, 'involvedObject.namespace' => $ns, reason => $_->[2], type => $_->[1] ) } @e;
+            return _structured( $o, 'events', { map { my $x = _event_obj( $ns, $_ ); ( $x->{metadata}{name} => $x ) } @e } ) if $o->{out} && $o->{out} =~ /\A(?:yaml|json)/;
             push @rows, map { [ ( $multi ? $ns : () ), @$_ ] } @e;
             unshift @rows, [ ( $multi ? 'NAMESPACE' : () ), qw( LAST SEEN TYPE REASON OBJECT MESSAGE ) ] if @rows;
             $_ = [ @$_[ 0 .. ( $multi ? 0 : -1 ) ], 'LAST SEEN', @$_[ ( $multi ? 3 : 2 ) .. $#$_ ] ] for grep { $_->[ $multi ? 1 : 0 ] eq 'LAST' } @rows;
@@ -733,10 +797,24 @@ sub _pod_obj {
         status => { phase => $p->{phase}, ready => $p->{ready} ? JSON::MaybeXS::true() : JSON::MaybeXS::false(), ( $p->{reason} ? ( reason => $p->{reason} ) : () ) } };
 }
 
+# Ereignis einer Zeile von get events ([ alter, type, reason, art/name, message ])
+# in API-Form; der Name wie beim API-Server: Objekt, Punkt, 16 Hexziffern
+sub _event_obj {
+    my ( $ns, $e ) = @_;
+    my ( $ok, $on ) = split m{/}, $e->[3], 2;
+    my %kind = ( pod => [ 'v1', 'Pod' ], replicaset => [ 'apps/v1', 'ReplicaSet' ], persistentvolumeclaim => [ 'v1', 'PersistentVolumeClaim' ] );
+    my $src = $ok eq 'pod' ? ( $e->[2] eq 'FailedScheduling' ? 'default-scheduler' : 'kubelet' ) : $ok eq 'replicaset' ? 'replicaset-controller' : 'persistentvolume-controller';
+    return { apiVersion => 'v1', kind => 'Event',
+        metadata => { name => "$on." . substr( Digest::SHA::sha1_hex( join "\0", $ns, @$e ), 0, 16 ), namespace => $ns },
+        involvedObject => { apiVersion => $kind{$ok}[0], kind => $kind{$ok}[1], name => $on, namespace => $ns },
+        reason => $e->[2], message => $e->[4], type => $e->[1],
+        source => { component => $src, ( $src eq 'kubelet' ? ( host => 'node1' ) : () ) } };
+}
+
 sub _structured {
     my ( $o, $kind, $objs ) = @_;
     my @items = map { _api_obj( $kind, $_, $objs->{$_}, $o->{ns} ) } sort keys %$objs;
-    my $data = @items == 1 ? $items[0] : { apiVersion => 'v1', kind => 'List', items => \@items };
+    my $data = @items == 1 && !$o->{list} ? $items[0] : { apiVersion => 'v1', kind => 'List', items => \@items };
     return ( $o->{out} =~ /\Ajson/ ? $OUT_JSON->encode($data) =~ s/\s+\z//r : do { local $YAML::XS::Boolean = q{JSON::PP}; YAML::XS::Dump($data) } =~ s/\A---\n//r =~ s/\s+\z//r, 1 );
 }
 
@@ -781,6 +859,18 @@ sub _api_obj {
     if ( $kind eq 'storageclasses' ) {
         return { apiVersion => 'storage.k8s.io/v1', kind => 'StorageClass', metadata => { %$meta, ( $x->{default} ? ( annotations => { 'storageclass.kubernetes.io/is-default-class' => 'true' } ) : () ) },
             provisioner => $x->{provisioner}, reclaimPolicy => 'Delete', volumeBindingMode => 'Immediate' };
+    }
+    if ( $kind eq 'namespaces' ) {
+        return { apiVersion => 'v1', kind => 'Namespace', metadata => { %$meta, labels => { 'kubernetes.io/metadata.name' => $name } },
+            spec => { finalizers => ['kubernetes'] }, status => { phase => 'Active' } };
+    }
+    if ( $kind eq 'nodes' ) {
+        my %role = map { ( "node-role.kubernetes.io/$_" => 'true' ) } grep {length} split /,/, $x->{roles} // '';
+        return { apiVersion => 'v1', kind => 'Node',
+            metadata => { %$meta, labels => { 'kubernetes.io/arch' => 'amd64', 'kubernetes.io/hostname' => $name, 'kubernetes.io/os' => 'linux', %role } },
+            status => { conditions => [ $x->{ready} ? { type => 'Ready', status => 'True', reason => 'KubeletReady' }
+                    : { type => 'Ready', status => 'Unknown', reason => 'NodeStatusUnknown', message => 'Kubelet stopped posting node status.' } ],
+                nodeInfo => { architecture => 'amd64', kubeletVersion => 'v1.30.4+k3s1', operatingSystem => 'linux' } } };
     }
     if ( $kind eq 'pods' ) {
         return { apiVersion => 'v1', kind => 'Pod', metadata => { %$meta, labels => $x->{labels} }, spec => { containers => [ map { _api_container($_) } @{ $x->{containers} } ] }, status => $x->{status} };
@@ -1763,7 +1853,7 @@ my %API_RES = (
     'acme.cert-manager.io'      => [qw( challenges orders )],
 );
 my %API_CLUSTER = map { $_ => 1 } qw( componentstatuses namespaces nodes persistentvolumes ingressclasses clusterrolebindings clusterroles csidrivers csinodes storageclasses volumeattachments clusterissuers );
-my %RAW_KIND = ( pods => 'Pod', endpoints => 'Endpoints', replicasets => 'ReplicaSet', certificaterequests => 'CertificateRequest', orders => 'Order', challenges => 'Challenge' );
+my %RAW_KIND = ( pods => 'Pod', endpoints => 'Endpoints', replicasets => 'ReplicaSet', nodes => 'Node', events => 'Event', certificaterequests => 'CertificateRequest', orders => 'Order', challenges => 'Challenge' );
 
 sub _raw {
     my ( $k, $path ) = @_;
