@@ -1,0 +1,23 @@
+---
+class: standard
+completed: 2026-12-15T04:00:12Z
+created: 2026-12-15T03:31:25Z
+id: 124
+priority: low
+started: 2026-12-15T04:00:12Z
+status: done
+tags:
+- docs
+- decision
+title: 'ADR 0005: record why the retry settings (retries, retry_delay, retry_delay_max)
+  exist and why their defaults'
+updated: 2026-12-15T04:00:12Z
+---
+
+Split off k88, point (1). The ADR 0005 amendment that introduced retries, retry_delay and retry_delay_max carries no card id and no rationale: nothing in the repo says why a turn is retried at all, why the default is 2 attempts, 10 s and at most 300 s, or what a retried turn means for comparability between runs. Since the 2026-12-15 amendment (k113, k114) the list of retried and never-retried errors is reasoned; the reason for the mechanism and its defaults is not. Only the decision-maker who added them can supply it. Done: one paragraph in the ADR 0005 amendment, written down from the maintainer's words.
+
+2026-12-15 03:31 Empfehlung (Hauptsitzung, nicht Maintainer-Entscheid): Der Maintainer nennt in zwei, drei Sätzen den Anlass (vermutlich: Läufe gegen selbst betriebene Ziele brechen an vorübergehenden 5xx/429 ab und verlieren dann ganze Fälle) und ob ein wiederholter Turn im Report sichtbar sein soll. Ein Agent schreibt das danach als Absatz ins Amendment. Ohne diese Aussage lässt es sich nicht bauen.
+
+2026-12-15 03:41 Auf Wunsch des Koordinators keine Entscheidungskarte: ADR 0005 (Amendment 2026-12-01) sagt jetzt, dass es keine Karte und keine festgehaltene Begründung nennt, die Begründung offen ist, und verweist auf die Beschreibung dessen, was der Code tut. Branch docs-k124.
+
+2026-12-15 04:00 Commit a6e7628 auf main (ff): ADR 0005 sagt, dass die Begründung offen ist; Vollsuite grün 128/4338
