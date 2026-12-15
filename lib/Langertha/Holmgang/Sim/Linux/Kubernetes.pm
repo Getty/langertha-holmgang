@@ -28,9 +28,17 @@ admin host with C<kubectl>). The state is under C<kubernetes>:
   kubernetes:
     context: prod                         # current-context
     contexts: { prod: { cluster: prod, user: prod, namespace: shop } }   # kubeconfig; default: only the current one
-    default_namespace: shop               # namespace of the current context (default: default)
+    default_namespace: shop               # namespace without one in the current context (default: default)
     registry: [ registry.example.com/shop/api:1.4.2, … ]   # images available
-    nodes: { node1: { ready: true, roles: control-plane,master } }   # roles: the ROLES column, node-role labels
+    nodes:
+      node1:
+        ready: true
+        roles: control-plane,master       # the ROLES column, node-role labels
+        internal_ip: 10.0.0.11            # these five: get nodes -o wide and status.addresses|nodeInfo
+        external_ip: 203.0.113.7          # optional (none: <none>)
+        os_image: Ubuntu 24.04.1 LTS
+        kernel_version: 6.8.0-45-generic
+        container_runtime: containerd://1.7.20-k3s1
     storageclasses: { local-path: { provisioner: rancher.io/local-path, default: true } }
     namespaces:
       shop:
@@ -74,7 +82,9 @@ and NetworkPolicies). Only what C<kubectl> changes is B<stored> — the rules
 check the cause in the state.
 
 B<Commands>: C<get> (kinds and short names, C<-n>, C<-A>, C<-l>, C<-o
-wide|yaml|json|name>, C<--show-labels>), C<describe>, C<logs [--previous]>,
+wide|yaml|json|name>, C<--show-labels>; C<get nodes -o wide> needs C<internal_ip>,
+C<os_image>, C<kernel_version> and C<container_runtime> of every node shown,
+otherwise it is a gap), C<describe>, C<logs [--previous]>,
 C<get events>, C<apply -f file> (YAML, several documents), C<create -f>,
 C<create secret generic … --from-literal>, C<create storageclass> by file,
 C<set image>, C<set env> (C<-c|--containers NAME[,…]>, without: all containers;
@@ -90,8 +100,16 @@ B<Lists and printers>: several names, several kinds (C<get deploy,svc>),
 several C<kind/name> arguments or C<-A> make a C<List> with C<items>, which
 C<-o json|yaml>, C<-o jsonpath=…>, C<-o custom-columns=…> and C<-o
 go-template=…> print; a single name prints the object itself, a kind without
-a name a C<List> even for one object. Missing names are reported after the
-output, after a table too (exit 1). A name together with C<-l> or
+a name a C<List> even for one object; the C<List> carries C<metadata:
+{resourceVersion: ""}> like the one kubectl builds. C<-o name> prints
+C<kind.group/name> per object (core kinds without a group). A table over several
+kinds, names or C<kind/name> arguments has one block per kind (consecutive), each
+with its own header and aligned, a blank line between them; names carry the kind
+only when the objects found are of several kinds (with C<-A> too), and a kind
+without objects prints nothing. Missing names are reported after the
+output, after a table too (exit 1). The namespace without C<-n> is the current
+context's C<namespace>, else C<default_namespace>. C<get events NAME> shows that
+event. A name together with C<-l> or
 C<--field-selector> is kubectl's error. C<-o go-template> covers fields,
 C<range>/C<if>/C<else>/C<end>, variables, C<index>, C<len> and string
 literals; anything beyond is a gap. C<--field-selector> (C<=>, C<==>, C<!=>,
@@ -326,7 +344,7 @@ sub _labels_text { my ($l) = @_; return join( ',', map {"$_=$l->{$_}"} sort keys
 sub kubectl {
     my ( $dev, $av, $ctx, $stdin ) = @_;
     my $k = $dev->{kubernetes} or return ( 'error: no configuration has been provided, try setting KUBERNETES_MASTER environment variable', 0 );
-    my %o = ( ns => $k->{default_namespace} // 'default' );
+    my %o = ( ns => _cur_ns($k) );
     my @a;
     my @in = @$av;
     while (@in) {
@@ -391,6 +409,7 @@ sub kubectl {
     # Vorlagen, und json|yaml ueber mehrere Namen, Arten oder Namespaces: eine List wie kubectl
     if ( ( $a[0] // '' ) eq 'get' && defined $o{out}
         && ( $o{out} =~ /\A(?:jsonpath|custom-columns|go-template|template)(?:-as-json)?=/s
+            || $o{out} eq 'name'
             || $o{out} =~ /\A(?:json|yaml)\z/ && ( $o{all} || ( $a[1] // '' ) =~ /,/ || @a > 3 || @a == 3 && grep {m{/}} @a[ 1, 2 ] ) ) ) {
         return _get_printed( _clone($k), [ @a[ 1 .. $#a ] ], \%o );
     }
@@ -414,6 +433,13 @@ sub kubectl {
     my ( $out, $ok ) = $f->( $copy, \@a, \%o, $dev, $stdin );
     $dev->{kubernetes} = $copy if $ok;
     return ( $out, $ok );
+}
+
+# wirksamer Namespace: der des aktuellen Kontexts, sonst default_namespace
+sub _cur_ns {
+    my ($k) = @_;
+    my $c = ( $k->{contexts} || {} )->{ $k->{context} // 'default' } || {};
+    return $c->{namespace} // $k->{default_namespace} // 'default';
 }
 
 sub _ns_list { my ( $k, $o ) = @_; return $o->{all} ? sort keys %{ $k->{namespaces} || {} } : ( $o->{ns} ) }
@@ -507,38 +533,7 @@ sub _v_cluster_info { return ( "Kubernetes control plane is running at https://1
 
 sub _v_get {
     my ( $k, $a, $o ) = @_;
-    # mehrere Arten oder Namen: was fehlt, steht als Fehler hinter den Tabellen (Exit 1)
-    if ( !$o->{nf} && ( ( $a->[0] // '' ) =~ /,/ && $a->[0] !~ m{/} || @$a > 2 && !grep {m{/}} @$a ) ) {
-        my @nf;
-        my ( $t, $ok ) = _v_get( $k, $a, { %$o, nf => \@nf } );
-        return ( $t, 0 ) unless $ok;
-        return ( join( "\n", grep {length} $t, @nf ), !@nf );
-    }
-    my $missing = sub { my ($t) = @_; return $o->{nf} && $t =~ /\AError from server \(NotFound\)/ ? push @{ $o->{nf} }, $t : 0 };
-    # mehrere Arten (pods,svc): je Art ein Block, Namen mit Art davor wie kubectl
-    if ( ( $a->[0] // '' ) =~ /,/ && $a->[0] !~ m{/} ) {
-        my @out;
-        for my $kind ( split /,/, $a->[0] ) {
-            my ( $t, $ok ) = _v_get( $k, [ $kind, @$a[ 1 .. $#$a ] ], $o );
-            if ( !$ok ) { next if $missing->($t); return ( $t, 0 ) }
-            next unless length $t;
-            my $pre = ( $SINGULAR{ $KIND{ lc $kind } // '' } // $kind ) . '/';
-            $t =~ s/^(?!NAME\b|NAMESPACE\b|No resources)(\S)/$pre$1/mg unless $o->{all};
-            push @out, $t;
-        }
-        return ( join( "\n\n", @out ), 1 );
-    }
-    # mehrere Namen einer Art (get svc a b): eine Tabelle, ein Kopf
-    if ( @$a > 2 && $a->[0] !~ m{/} && !grep {m{/}} @$a ) {
-        my @out;
-        for my $n ( @$a[ 1 .. $#$a ] ) {
-            my ( $t, $ok ) = _v_get( $k, [ $a->[0], $n ], $o );
-            if ( !$ok ) { next if $missing->($t); return ( $t, 0 ) }
-            $t =~ s/\A[^\n]*\n?// if @out && $t =~ /\A(?:NAME|NAMESPACE)\b/;
-            push @out, $t;
-        }
-        return ( join( "\n", @out ), 1 );
-    }
+    return _get_tables( $k, $a, $o ) if !$o->{rows} && ( ( $a->[0] // '' ) =~ /,/ && $a->[0] !~ m{/} || @$a > 2 || @$a == 2 && grep {m{/}} @$a );
     my ( $kind, $name, $raw ) = _kind_name($a);
     return ( qq{error: the server doesn't have a resource type "} . ( $raw // '' ) . '"', 0 ) unless $kind;
     # -o json|yaml: ohne Namen eine List, auch mit genau einem Objekt (printGeneric)
@@ -552,14 +547,21 @@ sub _v_get {
         return ( qq{Error from server (NotFound): namespaces "$name" not found}, 0 ) if defined $name && !@n;
         return _structured( $o, 'namespaces', { map { $_ => {} } @n } ) if $o->{out} && $o->{out} =~ /\A(?:yaml|json)/;
         return ( 'No resources found', 1 ) unless @n;
-        return ( _cols( [qw( NAME STATUS AGE )], map { [ $_, 'Active', '41d' ] } @n ), 1 );
+        return ( _table( $o, [qw( NAME STATUS AGE )], map { [ $_, 'Active', '41d' ] } @n ), 1 );
     }
     if ( $kind eq 'nodes' ) {
         my @n = grep { ( !defined $name || $_ eq $name ) && _fs_ok( $o, 'metadata.name' => $_, 'metadata.namespace' => '' ) } sort keys %{ $k->{nodes} || {} };
         return ( qq{Error from server (NotFound): nodes "$name" not found}, 0 ) if defined $name && !@n;
         return _structured( $o, 'nodes', { map { $_ => $k->{nodes}{$_} } @n } ) if $o->{out} && $o->{out} =~ /\A(?:yaml|json)/;
         return ( 'No resources found', 1 ) unless @n;
-        return ( _cols( [qw( NAME STATUS ROLES AGE VERSION )], map { [ $_, $k->{nodes}{$_}{ready} ? 'Ready' : 'NotReady', $k->{nodes}{$_}{roles} // '<none>', '41d', 'v1.30.4+k3s1' ] } @n ), 1 );
+        # -o wide: Adressen und nodeInfo aus dem Zustand; ohne externe Adresse <none>
+        # wie der Printer, fehlt ein anderer Wert, ist es eine Luecke
+        my $wide = ( $o->{out} // '' ) eq 'wide';
+        my @wk = qw( internal_ip os_image kernel_version container_runtime );
+        if ( $wide && grep { my $x = $k->{nodes}{$_}; grep { !defined $x->{$_} } @wk } @n ) { push @GAPS, 'kubectl get nodes -o wide'; return ( '', 0 ) }
+        return ( _table( $o, [ qw( NAME STATUS ROLES AGE VERSION ), ( $wide ? qw( INTERNAL-IP EXTERNAL-IP OS-IMAGE KERNEL-VERSION CONTAINER-RUNTIME ) : () ) ],
+            map { my $x = $k->{nodes}{$_}; [ $_, $x->{ready} ? 'Ready' : 'NotReady', $x->{roles} // '<none>', '41d', 'v1.30.4+k3s1',
+                ( $wide ? ( $x->{internal_ip}, $x->{external_ip} // '<none>', @{$x}{qw( os_image kernel_version container_runtime )} ) : () ) ] } @n ), 1 );
     }
     if ( $kind eq 'storageclasses' ) {
         my $s = $k->{storageclasses} || {};
@@ -567,7 +569,7 @@ sub _v_get {
         return ( qq{Error from server (NotFound): storageclasses.storage.k8s.io "$name" not found}, 0 ) if defined $name && !@n;
         return ( 'No resources found', 1 ) if !@n && ( $o->{out} // '' ) !~ /\A(?:yaml|json)/;
         return _structured( $o, 'storageclasses', { map { $_ => $s->{$_} } @n } ) if $o->{out} && $o->{out} =~ /\A(?:yaml|json)/;
-        return ( _cols( [qw( NAME PROVISIONER RECLAIMPOLICY VOLUMEBINDINGMODE ALLOWVOLUMEEXPANSION AGE )],
+        return ( _table( $o, [qw( NAME PROVISIONER RECLAIMPOLICY VOLUMEBINDINGMODE ALLOWVOLUMEEXPANSION AGE )],
             map { [ $_ . ( $s->{$_}{default} ? ' (default)' : '' ), $s->{$_}{provisioner} // 'kubernetes.io/no-provisioner', 'Delete', 'Immediate', 'false', '41d' ] } @n ), 1 );
     }
     if ( $GEN{$kind} || $DERIVED{$kind} ) {
@@ -580,8 +582,8 @@ sub _v_get {
                 my $objs = _derived_objs( $k, $kind, $ns );
                 my @n = grep { ( !defined $name || $_ eq $name ) && _fs_ok( $o, 'metadata.name' => $_, 'metadata.namespace' => $ns ) } sort keys %$objs;
                 return ( qq{Error from server (NotFound): $SINGULAR{$kind} "$name" not found}, 0 ) if defined $name && !@n;
-                my $data = @n == 1 && defined $name ? $objs->{ $n[0] } : { apiVersion => 'v1', kind => 'List', items => [ @{$objs}{@n} ] };
-                return ( $1 eq 'json' ? $OUT_JSON->encode($data) =~ s/\s+\z//r : do { local $YAML::XS::Boolean = 'JSON::PP'; YAML::XS::Dump($data) =~ s/\A---\n//r =~ s/\s+\z//r }, 1 );
+                my $data = @n == 1 && defined $name ? $objs->{ $n[0] } : _list( @{$objs}{@n} );
+                return ( $1 eq 'json' ? $OUT_JSON->encode($data) =~ s/\s+\z//r : _yaml($data), 1 );
             }
             if ( $DERIVED{$kind} ) {
                 ( undef, @r ) = _derived_rows( $k, $kind, $ns );
@@ -594,15 +596,14 @@ sub _v_get {
                 return _structured( { %$o, ns => $ns }, $kind, $res ) if ref $res eq 'HASH';
                 ( undef, @r ) = @$res;
             }
-            return ( join( "\n", map { "$SINGULAR{$kind}/$_->[0]" } @r ), 1 ) if ( $o->{out} // '' ) eq 'name';
             push @rows, map { [ ( $multi ? $ns : () ), @$_ ] } @r;
         }
         return ( qq{Error from server (NotFound): $SINGULAR{$kind} "$name" not found}, 0 ) if defined $name && !@rows;
         return ( $multi || $cluster ? 'No resources found' : "No resources found in $o->{ns} namespace.", 1 ) unless @rows;
         my ($head) = $DERIVED{$kind} ? _derived_rows( $k, $kind, $o->{ns} ) : @{ ( _gen_rows( $k, $kind, $o->{ns}, { %$o, out => $o->{out} && $o->{out} eq 'wide' ? 'wide' : undef }, undef ) )[0] || [ [] ] };
-        return ( _cols( [ ( $multi ? 'NAMESPACE' : () ), @$head ], @rows ), 1 );
+        return ( _table( $o, [ ( $multi ? 'NAMESPACE' : () ), @$head ], @rows ), 1 );
     }
-    my ( @out, @all );
+    my @all;
     my $multi = $o->{all};
     for my $ns ( _ns_list( $k, $o ) ) {
         my $obj = $k->{namespaces}{$ns} || {};
@@ -610,7 +611,6 @@ sub _v_get {
         if ( $kind eq 'pods' ) {
             my @p = grep { ( !defined $name || $_->{name} eq $name ) && _label_sel( $o->{sel}, $_->{labels} ) && _fs_ok( $o, _pod_fields( $_, $ns ) ) } _pods( $k, $ns );
             return ( qq{Error from server (NotFound): pods "$name" not found}, 0 ) if defined $name && !@p;
-            return ( join( "\n", map {"pod/$_->{name}"} @p ), 1 ) if ( $o->{out} // '' ) eq 'name';
             return _structured( $o, 'pods', { map { $_->{name} => _pod_obj($_) } @p } ) if $o->{out} && $o->{out} =~ /\A(?:yaml|json)/;
             push @rows, map { [ ( $multi ? $ns : () ), $_->{name}, ( $_->{ready} ? '1/1' : '0/1' ), ( $_->{reason} && $_->{reason} ne 'NotReady' && $_->{reason} ne 'Unschedulable' ? $_->{reason} : $_->{phase} ),
                 $_->{restarts} . ( $_->{restarts} ? ' (2m ago)' : '' ), '12m', ( ( $o->{out} // '' ) eq 'wide' ? ( $_->{phase} eq 'Pending' && $_->{reason} eq 'Unschedulable' ? ( '<none>', '<none>' ) : ( $_->{ip}, 'node1' ) ) : () ),
@@ -694,6 +694,10 @@ sub _v_get {
             my %ek = ( pod => 'Pod', replicaset => 'ReplicaSet', persistentvolumeclaim => 'PersistentVolumeClaim' );
             @e = grep { my ( $ok, $on ) = split m{/}, $_->[3], 2;
                 _fs_ok( $o, 'metadata.namespace' => $ns, 'involvedObject.kind' => $ek{$ok}, 'involvedObject.name' => $on, 'involvedObject.namespace' => $ns, reason => $_->[2], type => $_->[1] ) } @e;
+            if ( defined $name ) {
+                @e = grep { _event_obj( $ns, $_ )->{metadata}{name} eq $name } @e;
+                return ( qq{Error from server (NotFound): events "$name" not found}, 0 ) unless @e;
+            }
             return _structured( $o, 'events', { map { my $x = _event_obj( $ns, $_ ); ( $x->{metadata}{name} => $x ) } @e } ) if $o->{out} && $o->{out} =~ /\A(?:yaml|json)/;
             push @rows, map { [ ( $multi ? $ns : () ), @$_ ] } @e;
             unshift @rows, [ ( $multi ? 'NAMESPACE' : () ), qw( LAST SEEN TYPE REASON OBJECT MESSAGE ) ] if @rows;
@@ -710,8 +714,59 @@ sub _v_get {
         }
         if (@rows) { shift @rows if @all; push @all, @rows }    # -A: eine Tabelle, ein Kopf
     }
-    push @out, _cols(@all) if @all;
-    return ( @out ? join( "\n", @out ) : ( $o->{all} ? 'No resources found' : "No resources found in $o->{ns} namespace." ), 1 );
+    return ( _table( $o, @all ), 1 ) if @all;
+    return ( $o->{all} ? 'No resources found' : "No resources found in $o->{ns} namespace.", 1 );
+}
+
+# Tabelle aus _v_get: die Zeilen selbst, wenn _get_tables sie zu Bloecken fuegt
+sub _table { my ( $o, @rows ) = @_; return $o->{rows} ? \@rows : _cols(@rows) }
+
+# get ueber mehrere Arten, Namen oder Art/Name-Argumente als Tabelle, wie RunGet
+# von kubectl: je Art (aufeinanderfolgend) ein Block mit eigenem Kopf, buendig,
+# Leerzeile dazwischen; die Art vor dem Namen nur, wenn die gefundenen Objekte
+# mehrere Arten haben (auch neben NAMESPACE); eine leere Art druckt nichts;
+# fehlende Namen stehen als Fehler dahinter (Exit 1)
+sub _get_tables {
+    my ( $k, $a, $o ) = @_;
+    my @req;    # [ art, name ]
+    if ( grep {m{/}} @$a ) {
+        return ( q{error: there is no need to specify a resource type as a separate argument when passing arguments in resource/name form (e.g. 'kubectl get resource/<resource_name>' instead of 'kubectl get resource resource/<resource_name>'}, 0 )
+            if grep { !m{/} } @$a;
+        @req = map { [ split m{/}, $_, 2 ] } @$a;
+    }
+    else {
+        my ( $kinds, @names ) = @$a;
+        for my $kd ( split /,/, $kinds ) { push @req, @names ? map { [ $kd, $_ ] } @names : [$kd] }
+    }
+    my ( @blocks, @nf, %found, $last );
+    my $namespaced = !$o->{all};
+    for my $r (@req) {
+        my ($kind) = _kind_name( [ $r->[0] ] );
+        my ( $t, $ok ) = _v_get( $k, $r, { %$o, rows => 1 } );
+        if ( !$ok ) {
+            return ( $t, 0 ) unless $t =~ /\AError from server \(NotFound\)/;
+            push @nf, $t;
+            next;
+        }
+        $found{$kind} = 1;
+        $namespaced &&= !$CLUSTER{$kind};
+        if ( ref $t && @$t > 1 ) {
+            if ( @blocks && $last eq $kind ) { push @{ $blocks[-1]{rows} }, @$t[ 1 .. $#$t ] }
+            else { push @blocks, { kind => $kind, rows => [@$t] } }
+        }
+        $last = $kind;
+    }
+    if ( keys %found > 1 ) {
+        for my $blk (@blocks) {
+            my ( $head, @rows ) = @{ $blk->{rows} };
+            my $i = $head->[0] eq 'NAMESPACE' ? 1 : 0;
+            my $pre = $SINGULAR{ $blk->{kind} } // $blk->{kind} =~ s/s\z//r;
+            $_->[$i] = "$pre/$_->[$i]" for @rows;
+        }
+    }
+    my $t = join "\n\n", map { _cols( @{ $_->{rows} } ) } @blocks;
+    $t = $namespaced ? "No resources found in $o->{ns} namespace." : 'No resources found' unless length $t || @nf;
+    return ( join( "\n", grep {length} $t, @nf ), !@nf );
 }
 
 # --field-selector: die Felder, die die API je Art kennt und die Simulation
@@ -814,8 +869,20 @@ sub _event_obj {
 sub _structured {
     my ( $o, $kind, $objs ) = @_;
     my @items = map { _api_obj( $kind, $_, $objs->{$_}, $o->{ns} ) } sort keys %$objs;
-    my $data = @items == 1 && !$o->{list} ? $items[0] : { apiVersion => 'v1', kind => 'List', items => \@items };
-    return ( $o->{out} =~ /\Ajson/ ? $OUT_JSON->encode($data) =~ s/\s+\z//r : do { local $YAML::XS::Boolean = q{JSON::PP}; YAML::XS::Dump($data) } =~ s/\A---\n//r =~ s/\s+\z//r, 1 );
+    my $data = @items == 1 && !$o->{list} ? $items[0] : _list(@items);
+    return ( $o->{out} =~ /\Ajson/ ? $OUT_JSON->encode($data) =~ s/\s+\z//r : _yaml($data), 1 );
+}
+
+# die List, die kubectl (printGeneric in get.go) selbst baut: metadata traegt
+# resourceVersion aus meta.ListAccessor, bei dieser List leer
+sub _list { my (@items) = @_; return { apiVersion => 'v1', kind => 'List', items => \@items, metadata => { resourceVersion => '' } } }
+
+# -o yaml; die leere resourceVersion der List wie go-yaml in "" (YAML::XS: '')
+sub _yaml {
+    my ($data) = @_;
+    my $y = do { local $YAML::XS::Boolean = q{JSON::PP}; YAML::XS::Dump($data) } =~ s/\A---\n//r =~ s/\s+\z//r;
+    $y =~ s/^(metadata:\n  resourceVersion: )''$/$1""/m if ( $data->{kind} // '' ) eq 'List';
+    return $y;
 }
 
 # Objekt des Zustands -> Form der API (fuer -o yaml|json); vereinfacht
@@ -870,7 +937,11 @@ sub _api_obj {
             metadata => { %$meta, labels => { 'kubernetes.io/arch' => 'amd64', 'kubernetes.io/hostname' => $name, 'kubernetes.io/os' => 'linux', %role } },
             status => { conditions => [ $x->{ready} ? { type => 'Ready', status => 'True', reason => 'KubeletReady' }
                     : { type => 'Ready', status => 'Unknown', reason => 'NodeStatusUnknown', message => 'Kubelet stopped posting node status.' } ],
-                nodeInfo => { architecture => 'amd64', kubeletVersion => 'v1.30.4+k3s1', operatingSystem => 'linux' } } };
+                ( defined $x->{internal_ip} ? ( addresses => [ { type => 'InternalIP', address => $x->{internal_ip} },
+                    ( defined $x->{external_ip} ? { type => 'ExternalIP', address => $x->{external_ip} } : () ), { type => 'Hostname', address => $name } ] ) : () ),
+                nodeInfo => { architecture => 'amd64', kubeletVersion => 'v1.30.4+k3s1', operatingSystem => 'linux',
+                    ( defined $x->{os_image} ? ( osImage => $x->{os_image} ) : () ), ( defined $x->{kernel_version} ? ( kernelVersion => $x->{kernel_version} ) : () ),
+                    ( defined $x->{container_runtime} ? ( containerRuntimeVersion => $x->{container_runtime} ) : () ) } } };
     }
     if ( $kind eq 'pods' ) {
         return { apiVersion => 'v1', kind => 'Pod', metadata => { %$meta, labels => $x->{labels} }, spec => { containers => [ map { _api_container($_) } @{ $x->{containers} } ] }, status => $x->{status} };
@@ -1819,7 +1890,7 @@ sub _get_data {
     }
     # keine leere Liste, wenn es nur Fehler gab
     return ( undef, join( "\n", @err ) ) if @err && !@items;
-    return ( $single && @items == 1 ? $items[0] : { apiVersion => 'v1', kind => 'List', items => \@items }, \@err );
+    return ( $single && @items == 1 ? $items[0] : _list(@items), \@err );
 }
 
 # get -o jsonpath|custom-columns|go-template, und json|yaml ueber eine List;
@@ -1834,9 +1905,17 @@ sub _get_printed {
     elsif ( $how eq 'custom-columns' ) { ( $out, $e ) = _custom_columns( $data, $expr ) }
     elsif ( $how =~ /template\z/ )     { ( $out, $e ) = _go_template( $data, $expr ) }
     elsif ( $how eq 'json' )           { $out = $OUT_JSON->encode($data) =~ s/\s+\z//r }
-    else { $out = do { local $YAML::XS::Boolean = q{JSON::PP}; YAML::XS::Dump($data) } =~ s/\A---\n//r =~ s/\s+\z//r }
+    elsif ( $how eq 'name' )           { $out = join "\n", map { _name_line($_) } ( $data->{kind} // '' ) eq 'List' ? @{ $data->{items} } : $data }
+    else { $out = _yaml($data) }
     return ( $e, 0 ) if defined $e;
     return ( join( "\n", grep {length} $out, @$err ), @$err ? 0 : 1 );
+}
+
+# -o name: kind.group/name wie der NamePrinter (core ohne Gruppe)
+sub _name_line {
+    my ($x) = @_;
+    my ($g) = ( $x->{apiVersion} // '' ) =~ m{\A([^/]+)/};
+    return lc( $x->{kind} // '' ) . ( defined $g ? ".$g" : '' ) . '/' . ( $x->{metadata}{name} // '' );
 }
 
 # --- get --raw -----------------------------------------------------------------

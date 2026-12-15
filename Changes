@@ -123,12 +123,19 @@ Revision history for Langertha-Holmgang
     the API (an unknown field is a gap); get --raw returns API JSON; config
     get-contexts, describe endpoints, diff -f and a go-template subset;
     endpoints and replicasets in -o json and yaml; get KIND without a name
-    is a List under -o json|yaml even for one object; a table over several
-    names or kinds prints the found ones and the NotFound errors after
-    them; get nodes NAME shows only that node; namespaces, nodes and events
-    in API form (-o json|yaml, get --raw); a name together with -l or
-    --field-selector is kubectl's error; config use-context|use switches
-    the current context of the same cluster
+    is a List under -o json|yaml even for one object; a List carries
+    metadata.resourceVersion ""; get -o name prints kind.group/name for
+    every kind; several kind/name arguments are each checked, missing ones
+    as NotFound after the table; tables over several kinds or names are
+    aligned blocks per kind, the kind in front of the name only when the
+    found objects span several kinds; get nodes NAME shows only that node;
+    get nodes -o wide from the node's internal_ip, external_ip, os_image,
+    kernel_version and container_runtime (a gap without them); get events
+    NAME; namespaces, nodes and events in API form (-o json|yaml, get
+    --raw); a name together with -l or --field-selector is kubectl's error;
+    config use-context|use switches the current context of the same
+    cluster, and the namespace of the current context wins over
+    default_namespace
   - The case DSL stores booleans (JSON::PP::true, ...) as the Perl booleans
     format 2 loads for true/false: a DSL suite and its YAML twin now have the
     same structure, and `equals => JSON::PP::true` loads (it was refused as a
