@@ -1,0 +1,31 @@
+---
+claimed_at: 2026-12-15T03:39:28Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T03:39:28Z
+created: 2026-12-01T05:45:13Z
+id: 88
+priority: low
+started: 2026-12-15T01:17:43Z
+status: done
+tags:
+- docs
+- tests
+title: 'Docs and test leftovers after the cleanup: retry reasoning, suite-root split,
+  Sandbox::Docker test, class resolvers'
+updated: 2026-12-15T03:39:28Z
+---
+
+Open after the review: (1) nothing in the repo says why the retry settings (retries, retry_delay, retry_delay_max) were added: ADR 0005 amendment carries no card id and no rationale, the decision-maker has to supply it; (2) t/no_private_suite_ids.t:70 splits suite roots at : instead of the path separator the Loader uses since 1a95849; (3) Sandbox::Docker has no test that runs without a container (a stand-in runtime script covers available and run), and the CLI --sandbox branch has no test; (4) none of the *_class resolvers in CLI.pm (loader_class ... sandbox_class), Batch.pm, Evaluation.pm has POD, the house rules do not ask for it; (5) README and Holmgang.pm do not describe retries or variant settings, only Target.pm POD does; (6) six redundant sub-body require Sim::Linux::Calendar in Sim/Linux.pm; (7) ADR 0010 vs File::ShareDir::Install as configure requirement: dist.ini/cpanfile do not mention it.
+
+2026-12-15 01:18 Hauptsitzung, Stand 2026-12-15: (1) Begründung der Retry-Einstellungen muss der Maintainer liefern — bleibt offen, gehört nicht in diese Karte zum Bauen; die Retry-Liste selbst ist seit k114 im ADR-0005-Amendment 2026-12-15 begründet. (2) erledigt durch Umbenennung: t/no_private_names.t splittet keine Suchpfade mehr. (3) an den Test-Writer vergeben. (4) Hausregeln verlangen keine POD für die *_class-Resolver — nicht gebaut. (5) README/Holmgang.pm, (6) Calendar-requires in Sim/Linux.pm (oben schon per use geladen), (7) ShareDir/configure-Abhängigkeit im gebauten META folgen.
+
+2026-12-15 03:10 Punkt (3): erster Test-Writer-Lauf blieb ohne Ergebnis (kein Diff nach ~110 min), abgebrochen; neu vergeben mit engem Auftrag (Stand-in-Runtime + CLI-Zweig) im Worktree k88-sandbox-tests2 von 4614584.
+
+2026-12-15 03:12 Sandbox tests without a container: t/sandbox_stand_in.t (36 tests, stand-in runtime script t/lib/holmgang-fake-runtime.pl) and t/cli/sandbox.t (21 tests, t/lib/Holmgang/FakeSandbox.pm), on branch k88-sandbox-tests2, uncommitted. Red-checked against modified module copies. Also found: Docker.pm run reason 'the container failed (N): ...' ends in a trailing space (s/\s+/ /g before substr).
+
+2026-12-15 03:22 Punkt (7) erledigt ohne Änderung: gebautes META.json/META.yml führen File::ShareDir::Install 0.06 unter configure requires, Makefile.PL nutzt es (postamble); das Bundle bringt [ShareDir] über @Basic, wie ADR 0010 sagt. Punkt (6): sechs redundante require der Calendar-Klasse in Sim/Linux.pm entfernt (use am Dateianfang lädt sie), t/sim grün 63/2317. Punkt (3): Stand-in-Runtime-Test und CLI --sandbox-Test, 57 Tests grün, rot gegen entfernte Netz-/cap-drop-Zeilen. Punkt (5): README-Absatz zu Varianten und Retries; Holmgang.pm-POD folgt.
+
+2026-12-15 03:31 Commits 2700d18, 93ae5b3, 7e15331 (rebased auf 6878639); Vollsuite grün: Files=125, Tests=4257, PASS; übersprungen nur die drei Env-Dateien. Punkt (1) als Entscheidungskarte k124 ausgegliedert und geblockt; Punkt (4) bewusst nicht gebaut (Hausregeln verlangen keine POD dafür). Wartet auf ff-Merge.
+
+2026-12-15 03:39 Commits 2700d18, 93ae5b3, 7e15331 auf main (ff); Vollsuite grün 125/4257; Punkt (1) in k124, (4) nicht gebaut, (2)(3)(5)(6)(7) erledigt
