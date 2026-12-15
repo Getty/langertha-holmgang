@@ -108,7 +108,7 @@ subtest 'unvollstaendiger Bestand: Aufzaehlen ist eine Luecke' => sub {
   gap_ok( 'redis-cli --scan', '--scan' );
   gap_ok( 'redis-cli LLEN other', 'Lesebefehl auf einem unbekannten Schluessel' );
   is( sh('redis-cli LLEN queue'), '(integer) 3', 'bekannter Schluessel antwortet' );
-  is( sh('redis-cli GET other'), '(nil)', 'GET bleibt wie bisher' );
+  gap_ok( 'redis-cli GET other', 'GET auf einen unbekannten Schluessel ebenso' );
   is( sh(q{redis-cli -n 1 KEYS '*'}), '(empty array)', 'leere andere Datenbank' );
 };
 
@@ -239,6 +239,12 @@ subtest 'COMMAND, EVAL, redis-cli-Optionen' => sub {
   my ( $o, $ok ) = sh('redis-cli -h');
   is( $o, q{Unrecognized option or bad number of args for: '-h'}, 'Option ohne Wert' );
   ok( !$ok, '... Exit 1' );
+  my $gap;
+  ( $o, $ok, $gap ) = sh('redis-cli -as3cret --no-auth-warning PING');
+  is( $o, q{Unrecognized option or bad number of args for: '-as3cret'}, '-a mit angehaengtem Passwort kennt redis-cli 7.0 nicht' );
+  ok( !$ok && !$gap, '... Exit 1, keine Luecke' );
+  is( sh('redis-cli --pass s3cret --no-auth-warning PING'), 'PONG', '--pass' );
+  is( sh('redis-cli --user default --pass s3cret --no-auth-warning PING'), 'PONG', '--user mit --pass' );
 };
 
 # --- redis-server DATEI -------------------------------------------------------
