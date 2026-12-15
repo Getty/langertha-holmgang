@@ -1,0 +1,15 @@
+---
+class: standard
+created: 2026-12-15T08:16:06Z
+id: 144
+priority: low
+status: backlog
+tags:
+- simulator
+- bug
+title: 'Kubernetes and Helm simulators: block scalars in -o yaml, helm null values
+  with --all, helm env variables, delete --dry-run, manifest writer'
+updated: 2026-12-15T08:16:06Z
+---
+
+Leftovers from k135 (kubectl v1.30.4, helm v3.15.4): multi-line strings are written as "a\nb" where kubectl and helm write | / |- blocks (matters for configmaps holding config files); helm get values --all drops a user value set to null when the chart has no such key (real: f: null); helm env lacks about ten variables of 3.15.4 (HELM_BURST_LIMIT, HELM_DEBUG, HELM_KUBE*, HELM_PLUGINS, HELM_QPS); kubectl delete --dry-run=client should print ... deleted (dry run); helm manifests (get manifest, template, MANIFEST of get all) still use the old YAML writer; _go_typed ignores Go number range limits (1e999 gets quotes). Code: Sim/Linux/Kubernetes.pm, Sim/Linux/Helm.pm.
