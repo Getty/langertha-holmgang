@@ -1,0 +1,28 @@
+---
+claimed_at: 2026-12-15T06:18:57Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T06:18:57Z
+created: 2026-12-15T01:16:22Z
+id: 119
+priority: low
+started: 2026-12-15T05:45:34Z
+status: done
+tags:
+- report
+title: 'Report: wire the transcript switch to Batch and the CLI, with redaction of
+  base64 and data: URLs'
+updated: 2026-12-15T06:18:57Z
+---
+
+Found in k90. Report->with_transcript exists but neither Batch nor the CLI ever sets it, so transcript is always null in a batch report. Before it is wired: a model text in the transcript holding a data: URL or raw base64 would still refuse the whole report (the failure k94 fixed for diff sides and k90 for the final answer); the transcript needs the same redaction (null plus a redacted entry with kind, sha256, bytes). Done when a CLI switch (and a Batch attribute) writes the transcript, a base64-like or data: text in it is redacted instead of refusing the report, and a test with a mock target covers both. Needs an ADR 0006/0009 amendment for the switch name.
+
+2026-12-15 05:48 Started in worktree k119-transcript (branch from main 00a6328). Plan: Batch attribute with_transcript (same name as Report's, passed through to report_class->new; _record and _take_over keep the transcript only when set), CLI --transcript; Report redacts image-like texts in the transcript in one shared helper with answer and diff: the text becomes null, the repetition gains redacted.transcript = [ { path => [segments], kind, sha256, bytes } ]; provider image blocks stay refused. Merge: a null transcript takes the other report's (it means 'not kept', not another result). Red tests first.
+
+2026-12-15 05:54 Red tests written (t/cli/transcript.t new, t/batch.t subtest k119), red for the right reason (unknown --transcript / with_transcript). Code in: Report _redaction is the one redaction helper (answer, diff, transcript); _transcript walks the kept transcript, image-like texts -> null + redacted.transcript [ {path, kind, sha256, bytes} ]; provider image blocks (source base64, inline_data, b64_json, image_url) stay refused; merge: null transcript takes the other's with its redactions. Batch with_transcript keeps transcripts in _record/_take_over only when set; CLI --transcript. Both new tests green; running the affected suites.
+
+2026-12-15 06:00 Ready for review (worktree k119-transcript, uncommitted). Batch with_transcript + CLI --transcript; Report: one redaction helper _redaction for answer, diff and transcript; transcript texts with a data: URL or base64-like become null, redacted.transcript = [ {path, kind, sha256, bytes} ]; provider image blocks stay refused; merge: a null transcript takes the other's with its redactions; without the switch no transcript in Batch memory (also not from resume). Tests: t/cli/transcript.t new, t/batch.t k119 subtest, t/report/build.t (claim change: 'base64 run in transcript refused' removed, now a redaction subtest), t/report/merge.t k119 subtest. PERL5LIB=../langertha/lib prove -lr t/report t/cli t/batch.t t/batch_dead_target.t t/images.t t/runner.t t/evaluation t/00-load.t t/no_private_names.t t/acceptance_dsl.t: 24 files, 628 tests PASS, acceptance_dsl.t skipped (env). Needs ADR 0006/0009 amendments (main agent). Also found: calls[].args are not redacted, so a base64 or data: argument still refuses the whole report (same failure as k90/k94, outside this card).
+
+2026-12-15 06:18 Landed in b656220 on main. Full suite green on that commit (137 files, 4722 tests, PASS; skipped only env-gated acceptance_dsl, sandbox_docker, denken_vectors). Remaining finding calls[].args on k137.
+
+Landed in b656220 on main. Full suite green on that commit (137 files, 4722 tests, PASS; skipped only env-gated acceptance_dsl, sandbox_docker, denken_vectors). Remaining finding calls[].args on k137.
