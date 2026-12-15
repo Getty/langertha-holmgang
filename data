@@ -1,0 +1,33 @@
+---
+claimed_at: 2026-12-15T03:59:55Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T03:59:55Z
+created: 2026-11-26T03:06:25Z
+id: 81
+priority: low
+started: 2026-12-15T03:25:02Z
+status: done
+tags:
+- dsl
+- tests
+title: 'acceptance_dsl.t und DSL-Export: gleiche Digests, Zahlen aus Strings, JSON-Booleans'
+updated: 2026-12-15T03:59:55Z
+---
+
+Drei Befunde beim Umzug von Generatoren in die DSL (generisch):
+1. t/acceptance_dsl.t prüft isnt(digest DSL, digest Format-2-Original). Ist das Original selbst der Export der DSL-Suite, sind die Digests gleich und genau dieser Check schlägt fehl, obwohl das das stärkere Ergebnis ist. Gleichheit erlauben.
+2. Eine Zahl, die einmal in einen String interpoliert wurde, exportiert export-yaml als quotierten String ("28"); Lauf und Mock-Lauf weichen dann vom Original ab. ADR 0007 nennt das, aber weder Laden noch Lint warnt. Prüfen, ob Lint/Export das erkennen kann.
+3. Die DSL speichert ein JSON::PP::Boolean wie übergeben, der YAML-Lader liefert ein Perl-Boolean; gleich im Wahrheitswert, nicht in der Struktur (acceptance_dsl.t schlägt an). Normalisieren?
+
+2026-12-15 03:28 Point 3 (worker, branch k81-dsl-export): red first. New test t/dsl/booleans.t: an invented suite written as suite.pl with JSON::PP::true/false and as suite.yaml with true/false. Red against main: the DSL suite did not load at all with equals => JSON::PP::true (Structure: rules[0].equals: value expected, because a boolean object is a ref and a YAML boolean is not). With equals written as !!1, 9 claims were red: head (handler value), state, rules (required => JSON::PP::false), alternatives, against both format 2 and the export. Fix: Langertha::Holmgang::_walk (where a suite is closed) turns every value that JSON::MaybeXS::is_bool accepts into !!1 / !!0, the form YAML::XS loads. The format 2 loader is unchanged. The export still writes true/false (checked in the test). t/dsl/booleans.t green, 60 tests.
+
+2026-12-15 03:35 Point 1 (worker): the isnt(digest) in t/acceptance_dsl.t guarded two things: the DSL digest is its export's and not taken over the original's files, and the test does not compare a DSL suite with itself (if a suite.pl sat in the originals' search directory, the digests would be equal). Replaced by (e): the original must be format 2 (suite.yaml, so not the DSL suite itself), and the digests are equal exactly when suite.yaml and cases/*.yaml of the original are the export's bytes. Equality is now allowed. New test t/dsl/acceptance.t runs t/acceptance_dsl.t in a child process on an invented mini suite (with JSON::PP booleans) in temporary search directories. It checks three cases: export as the original passes (same digest), the same data in other bytes passes (other digest), the DSL directory as its own original fails on (e). Red: the old acceptance_dsl.t fails on export-as-original with 'digests differ' (it also failed on the self-comparison, which confirms how the old check was meant). Green: t/dsl/*.t, t/booleans.t, 527 tests. acceptance_dsl.t without the env vars skips as before.
+
+2026-12-15 03:39 Point 2 (worker, measured only, nothing built). On perl 5.40, stringifying an integer (interpolation or concatenation) sets only the private flag SVp_POK, not the public SVf_POK (perl 5.36 change). The export writer (Loader::_y_number) treats SVp_POK as text and writes "28". JSON::PP 4 and Cpanel::JSON::XS 4.53 both send that value as the number 28. So the DSL run sends {"value":28} and the export run {"value":"28"}, with the same status: same_scalar compares numerically, but requests and the state JSON differ. Probe: an invented suite with $sum interpolated once. The other direction: a string '8080' compared numerically once (IOK and public POK) is also sent as a number by both encoders and quoted by the writer. Floats are not affected (NV stringification sets no POK). Heuristic from the brief (POK without IOK/NOK, looks like a number, where the schema wants a number): 0 hits on the probe, so it does NOT catch the reported case (that value carries IOK). It only hits text that was born text (sprintf, a capture), which already runs the same in the DSL and the export, so every hit would be a false alarm. It would also hit format 2 (YAML "28" loads as POK-only), and ToolSchema allows integers as text on purpose. share/suites: 0 hits in 10 cases; real suites are not measured here (ADR 0003). Options: (A, recommended) normalize on the DSL side like the booleans: in _walk a scalar born as a number (IOK/NOK without public POK) becomes 0+$v, one with public POK becomes "$v". This is exact on perl >= 5.036 (the cpanfile floor): no lint, no false alarms, no case edits, the format 2 loader unchanged. It costs a one-time digest change for DSL suites with interpolated numbers, plus one ADR 0007 line; a '8080' that the generator compared numerically is then sent as text, like its YAML image. (B) exact detection when the suite closes, DSL only: refuse when the writer's decision and the JSON encoder's decision differ, naming the field and suggesting 0+$n or "$n". Every hit is real, but existing DSL suites with such numbers stop loading until edited. (C) the heuristic lint above: not recommended, it misses the finding and only produces false alarms. A smaller variant of A (only the writer checks SVf_POK) would fix the interpolation but not the '8080' direction. Maintainer's decision.
+
+2026-12-15 03:40 Punkt 2 als Entscheidungskarte k126 ausgegliedert (Optionen + Empfehlung A), geblockt. Punkte 1 und 3 commit-bereit im Worktree k81-dsl-export.
+
+2026-12-15 03:54 Commits e203891, 6c06213 (rebased auf be1c03a; Kette mit a6e7628/k124); Vollsuite auf a6e7628 grün: Files=128, Tests=4338, PASS; übersprungen nur die drei Env-Dateien. Wartet auf ff-Merge.
+
+2026-12-15 03:59 Commits e203891, 6c06213 auf main (ff); Vollsuite grün 128/4338; Punkt 2 als Entscheidung in k126
