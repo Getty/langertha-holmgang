@@ -1,0 +1,26 @@
+---
+claimed_at: 2026-12-15T00:52:04Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T00:52:04Z
+created: 2026-12-09T20:02:47Z
+id: 113
+priority: low
+started: 2026-12-15T00:19:17Z
+status: done
+tags:
+- core-seam
+- escalated-from:langertha#444
+title: 'Target: local error_body_max_length does not reach the async error path'
+updated: 2026-12-15T00:52:04Z
+---
+
+Found in the core k444 review. Target::_one_turn_f raises $Langertha::Role::HTTP::error_body_max_length with local around chat_f (Target.pm near line 713). On the Net::Async::HTTP backend core builds the error text after that local scope has ended, so the async error stays cut at 500 characters (reproduced: 662 chars with the ... marker, while the sync shim kept the full 2160). Options: set the limit for the lifetime of the future instead of a local, or ask core (langertha board) for a public per-engine attribute.
+
+2026-12-15 00:21 Worker started together with k114 (same file, same worktree). Core tree has no per-engine error_body_max_length (still only the package variable in Langertha::Role::HTTP), but Langertha::Error carries the uncut body; plan: read the body from the error object, so the async path keeps the full body without touching core.
+
+2026-12-15 00:27 Solved in holmgang without a core change: Target puts the object's uncut body back into Langertha's cut text (up to Target->error_body_max_length) and matches signatures on the whole body. Test: t/lib/Holmgang/LateEngine.pm builds the error after chat_f returned (as Net::Async::HTTP does); control shows the cut text, the turn shows the whole body once and classifies on it. The local stays for a Langertha without Langertha::Error (sync path only); with such a core under a real loop the cut remains.
+
+2026-12-15 00:41 Green with k114 (t/target.t subtest 'the uncut body when the error is built after the call'). No core change needed for a core with Langertha::Error; ADR 0005 k16 amendment (the local, 'until Langertha keeps the body uncut') needs an amendment, proposed to the main agent.
+
+2026-12-15 00:51 Commit f90ed6d auf main
