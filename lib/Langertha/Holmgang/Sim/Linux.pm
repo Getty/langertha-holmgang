@@ -2827,7 +2827,6 @@ sub _command {
 # (Vorgabe timezone des Geraets bzw. Europe/Berlin). -u zeigt UTC; -d liest auch dann Ortszeit.
 sub _date {
     my ( $dev, $av ) = @_;
-    require Langertha::Holmgang::Sim::Linux::Calendar;
     my $C = 'Langertha::Holmgang::Sim::Linux::Calendar';
     my $tz = $DATE_TZ // ( $dev->{timezone} // 'Europe/Berlin' );
     my ( $utc, $fmt, $when ) = ( 0, '%a %b %e %H:%M:%S %Z %Y' );
@@ -8094,7 +8093,6 @@ sub _oneshot {
 # Ausloeser, ausgeloeste Unit.
 sub _timer_info {
     my ( $dev, $n, $svc ) = @_;
-    require Langertha::Holmgang::Sim::Linux::Calendar;
     my $t = _unit_loaded_text( $dev, $n, $svc ) // '';
     my ( @cal, @bad, $other );
     my $line = 0;
@@ -8797,7 +8795,6 @@ sub _reopen_logs {
 # systemctl list-timers [--all]
 sub _list_timers {
     my ( $dev, $all, $pat ) = @_;    # $pat: Muster hinter dem Verb (export*)
-    require Langertha::Holmgang::Sim::Linux::Calendar;
     my $svcs = $dev->{services} || {};
     my @rows;
     for my $n ( sort grep {/\.timer\z/} keys %$svcs ) {
@@ -8849,7 +8846,6 @@ sub _exec_prop {
 # systemctl show UNIT… [-p A,B | --property=A,B]… [--value]
 sub _systemctl_show {
     my ( $dev, $av ) = @_;
-    require Langertha::Holmgang::Sim::Linux::Calendar;
     my ( @want, @units, $value );
     my @a = @$av;
     while (@a) {
@@ -9315,7 +9311,6 @@ sub _systemd_analyze {
     my ( $dev, $av ) = @_;
     my @a = grep { !/\A--(?:iterations|base-time)=/ } @$av;
     my $sub = shift(@a) // '';
-    require Langertha::Holmgang::Sim::Linux::Calendar;
     if ( $sub eq 'calendar' ) {
         return ( 'Too few arguments.', 0 ) unless @a;
         my ( @out, $ok );
@@ -9394,7 +9389,6 @@ sub _shell_c {
 # timedatectl [status|show|set-timezone Z|list-timezones|timesync-status]
 sub _timedatectl {
     my ( $dev, $av ) = @_;
-    require Langertha::Holmgang::Sim::Linux::Calendar;
     my $C = 'Langertha::Holmgang::Sim::Linux::Calendar';
     my @a = grep { !/\A--(?:no-pager|no-ask-password)\z/ } @$av;
     my $verb = shift(@a) // 'status';
