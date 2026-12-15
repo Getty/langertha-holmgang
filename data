@@ -1,0 +1,34 @@
+---
+class: standard
+completed: 2026-12-15T08:20:37Z
+created: 2026-12-15T04:32:35Z
+id: 132
+priority: low
+started: 2026-12-15T06:20:09Z
+status: done
+tags:
+- simulator
+title: 'PostgreSQL simulator: catalogs \dx, \df, information_schema, pg_policy, pg_locks,
+  pg_proc; pooler port; psql blank line after tables'
+updated: 2026-12-15T08:20:37Z
+---
+
+Leftovers from k104 (all are gaps or drift, PostgreSQL 15 as reference): catalogs \dx, \df, pg_available_extensions, information_schema.columns/role_table_grants, pg_policy, pg_db_role_setting, pg_locks, pg_proc stay sim_gap; psql through a connection pooler port is a gap; real psql prints a blank line after each table when several results come out (also -c), the simulator does not (drift); the wording of "permission denied to set session authorization" with the role name is evidenced from 15.20 while the simulator reports 15.8 (unverified there); pg_settings.sourcefile for source=session is NULL without evidence; read permission of the file for psql -f is not checked; ORDER BY on OIDs without a known number orders by name. Code: Sim/Linux/Postgres.pm. Done when each item is either modelled from container evidence or stays a named gap with a test.
+
+2026-12-15 06:20 sim-worker: Arbeit begonnen im Worktree k132-postgres (von main b656220). Maßstab postgres:15-Container.
+
+2026-12-15 06:36 sim-worker: Belege aus postgres:15.8 (Simulator nennt 15.8) und postgres:15 (15.20) gesammelt. Leerzeile: nach jeder ausgerichteten Tabelle (auch -t, -x, Meta-Listen), wenn danach etwas kommt; -A ohne. SET SESSION AUTHORIZATION: 15.8 ohne Rollennamen, 15.20 mit. pg_settings.sourcefile/sourceline: NULL bei source=session und fuer Rollen ohne pg_read_all_settings. psql -f ohne Leserecht: 'psql: error: F: Permission denied' als erste Aktion, sonst ohne Praefix. \dx/\dx+/\df/pg_available_extensions (47), information_schema.columns/role_table_grants, pg_policy/pg_db_role_setting leer, pg_locks eigene Sperren (pg_locks OID 12073) belegt. Neuer Test t/sim/pg_catalogs.t rot gegen den alten Code.
+
+2026-12-15 06:44 Umgesetzt: Leerzeile nach jeder ausgerichteten Tabelle (psql-Schleife, letzte am Ende entfaellt), \dx/\dx+/\df/\df+ mit Mustern, Kataloge pg_available_extensions, information_schema.columns/role_table_grants, pg_policy, pg_db_role_setting, pg_locks, pg_proc (unbekannte Zeilen = Luecke), AND/OR kurzschliessend, ORDER BY/< > ueber OIDs ohne Zahl = Luecke, pg_typeof nennt information_schema-Domaenen, Wortlaut SESSION AUTHORIZATION 15.8, sourcefile nur mit pg_read_all_settings, psql -f prueft Leserecht. pg_catalogs.t gruen; als naechstes t/sim/ und POD.
+
+2026-12-15 06:47 Drift (belegt, nicht in diesem Schnitt behoben): (1) \du ohne Spalte 'Member of' und ohne 'Bypass RLS'; (2) mehrere Anweisungen in einem -c sind in echt eine implizite Transaktion (VACUUM dort ein Fehler), der Simulator fuehrt sie einzeln aus; (3) -x: Kopfzeile '-[ RECORD n ]' wird anders gerechnet (echt: Striche bis zur Kopfbreite, '-+-', Striche bis zur Datenbreite), -tx ohne Trenner zwischen Datensaetzen; (4) pg_namespace ohne Systemschemas (pg_catalog 11, pg_toast 99, information_schema 13273, public mit Eigentuemer pg_database_owner); (5) psql macht nach einer gescheiterten Aktion (-c/-f) ohne ON_ERROR_STOP mit der naechsten weiter, Exit nach der letzten — der Simulator haelt an; (6) %BUILTIN enthaelt binary_upgrade_set_next_attribute_versions (erst 15.20), version() sagt 15.8; (7) die Leerzeile psqls nach der letzten Tabelle ist nicht nachgebildet (Simulator-Konvention ohne Schlusszeile).
+
+2026-12-15 06:50 fertig zur Pruefung. Branch k132-postgres (Worktree .claude/worktrees/k132-postgres, nicht committet): Sim/Linux/Postgres.pm, neu t/sim/pg_catalogs.t, bewusst geaendert t/sim/pg_session.t (Wortlaut SET SESSION AUTHORIZATION 15.8; Leerzeile nach Tabellen bei -f/stdin). prove -lr t/sim/: 74 Dateien, 2718 Tests, PASS (denken_vectors.t uebersprungen, braucht HOLMGANG_DENKEN_VECTORS). Pooler-Port bleibt benannte Luecke (psql über pgbouncer) mit Test. Sim/Linux.pm nicht angefasst: psql -f ruft Sim::Linux->can('_read_ok').
+
+2026-12-15 07:29 Vollsuite auf der Kette ecc3869 (k132 b250347 + k93 Tranche 2) grün: Files=140, Tests=4778, PASS; übersprungen nur die drei Umgebungs-Tests. Lint der lokal vorhandenen externen Suiten unverändert. Wartet auf ff-merge.
+
+2026-12-15 08:16 Vollsuite auf dem Kettenkopf f7447f9 (k132, k93 T2, k105, k133, k134) grün: Files=145, Tests=4861, PASS; übersprungen nur die drei Umgebungs-Tests. Wartet auf ff-merge von main.
+
+2026-12-15 08:20 Landed on main as b250347.
+
+Landed on main as b250347
