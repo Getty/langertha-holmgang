@@ -227,8 +227,11 @@ sub _awk {
     # (@keep haelt diese Codes am Leben: ihre Adresse ist der Schluessel)
     # %sty: Codes, deren Wert ein Text ist (Literal, Verkettung, Textfunktion): wahr, wenn nicht leer,
     # verglichen als Text
-    my ( %lv, %un, %reo, %sty, @keep );
-    my $test = sub { my ($c) = @_; $sty{"$c"} ? ( length $c->() ? 1 : 0 ) : $truth->( $c->() ) };
+    # %dyn: Codes, deren Wert je nach Lauf ein Text ist — eine Variable oder ein Element, zuletzt
+    # aus einem Text zugewiesen (%vs, %as), ein ?: ueber einen Text-Zweig; wie mawk: x = "0" ist wahr
+    my ( %lv, %un, %reo, %sty, %dyn, %vs, %as, @keep );
+    my $isstr = sub { my ($c) = @_; $sty{"$c"} || $dyn{"$c"} && $dyn{"$c"}->() ? 1 : 0 };
+    my $test = sub { my ($c) = @_; my $v = $c->(); $isstr->($c) ? ( length $v ? 1 : 0 ) : $truth->($v) };
     my $text = sub { my ($c) = @_; $sty{"$c"} = 1; push @keep, $c; $c };
     my ( $expr, $tern, $or, $cmp, $atom, $prim, $concat, $sum );
     my $fnargs = sub {    # ( a, b, … ): /re/ allein bleibt als Muster verwendbar
@@ -388,6 +391,7 @@ sub _awk {
                 my $sp  = $sep ? $sep->() : $var{FS};
                 my @p   = ref $sp ? ( length $str ? split( $sp, $str, -1 ) : () ) : $splitf->( $str, $sp );
                 $arr{$an} = { map { ( $_ + 1 => $p[$_] ) } 0 .. $#p };
+                delete $as{$an};
                 return scalar @p;
             };
         }
@@ -422,7 +426,7 @@ sub _awk {
                     my ( $r, $repl ) = ( $re->(), $p[1]->() );
                     my ( $g, $st ) = $b->();
                     my ( $cnt, $new ) = $subst->( $n eq 'gsub', $r, $repl, $g->() );
-                    $st->($new) if $cnt;
+                    $st->( $new, 1 ) if $cnt;
                     return $cnt;
                 };
             }
@@ -439,14 +443,20 @@ sub _awk {
             my $ke = $expr->();
             $take->(']');
             # ein Bezug legt das Element an wie in awk (k in a gilt danach), noch ohne Wert
-            my $c = sub { my $key = $ke->(); $arr{$n}{$key} = undef unless exists $arr{$n}{$key}; $arr{$n}{$key} // '' };
-            $lv{"$c"} = sub { my $key = $ke->(); ( sub { $arr{$n}{$key} // '' }, sub { $arr{$n}{$key} = $_[0] } ) };
+            my $last;
+            my $c = sub { my $key = $ke->(); $last = $key; $arr{$n}{$key} = undef unless exists $arr{$n}{$key}; $arr{$n}{$key} // '' };
+            $lv{"$c"} = sub {
+                my $key = $ke->();
+                ( sub { $arr{$n}{$key} // '' }, sub { $arr{$n}{$key} = $_[0]; $_[1] ? ( $as{$n}{$key} = 1 ) : delete $as{$n}{$key} } );
+            };
+            $dyn{"$c"} = sub { defined $last && $as{$n}{$last} };
             $un{"$c"} = sub { !defined( ( $arr{$n} || {} )->{ $ke->() } ) };
             push @keep, $c;
             return $c;
         }
         my $c = sub { $var{$n} // '' };    # nicht gesetzt: "" bzw. 0 wie awk
-        $lv{"$c"} = sub { ( $c, sub { $setv->( $n, $_[0] ) } ) };
+        $lv{"$c"} = sub { ( $c, sub { $setv->( $n, $_[0] ); $vs{$n} = $_[1] ? 1 : 0 } ) };
+        $dyn{"$c"} = sub { $vs{$n} };
         $un{"$c"} = sub { !exists $var{$n} };
         push @keep, $c;
         return $c;
@@ -512,9 +522,10 @@ sub _awk {
             return sub { my $m = $l->() =~ $re ? 1 : 0; $op eq '~' ? $m : 1 - $m };
         }
         my $rt = $concat->();
-        my ( $ul, $ur, $sl, $sr ) = ( $un{"$l"}, $un{"$rt"}, $sty{"$l"}, $sty{"$rt"} );    # nicht gesetzt: gleich 0 und ""
+        my ( $ul, $ur ) = ( $un{"$l"}, $un{"$rt"} );    # nicht gesetzt: gleich 0 und ""
         return sub {
             my ( $x, $y ) = ( $l->(), $rt->() );
+            my ( $sl, $sr ) = ( $isstr->($l), $isstr->($rt) );
             my ( $nx, $ny ) = ( !$sl && ( $isnum->($x) || $ul && $ul->() ), !$sr && ( $isnum->($y) || $ur && $ur->() ) );
             my $c = $nx && $ny ? ( $num->($x) <=> $num->($y) ) : ( "$x" cmp "$y" );
             ( $op eq '==' ? $c == 0 : $op eq '!=' ? $c != 0 : $op eq '<' ? $c < 0 : $op eq '<=' ? $c <= 0 : $op eq '>' ? $c > 0 : $c >= 0 ) ? 1 : 0;
@@ -537,7 +548,11 @@ sub _awk {
         my $y = $expr->();
         $take->(':');
         my $z = $tern->();
-        return sub { $test->( $c ) ? $y->() : $z->() };
+        my $last;
+        my $f = sub { $last = $test->( $c ) ? $y : $z; $last->() };
+        $dyn{"$f"} = sub { $last && $isstr->($last) };
+        push @keep, $f;
+        return $f;
     };
     $expr = sub {    # Zuweisung: rechtsassoziativ, als Ausdruck mit dem neuen Wert
         my $l = $tern->();
@@ -547,7 +562,7 @@ sub _awk {
         my $op = $k->[1];
         $i++;
         my $r = $expr->();
-        return sub {
+        my $f = sub {
             my ( $g, $st ) = $b->();
             my $v = $r->();
             if ( $op ne '=' ) {
@@ -555,9 +570,12 @@ sub _awk {
                 die "awk: cmd. line:1: fatal: division by zero attempted\n" if ( $op eq '/=' || $op eq '%=' ) && $y == 0;
                 $v = $fmt->( $op eq '+=' ? $x + $y : $op eq '-=' ? $x - $y : $op eq '*=' ? $x * $y : $op eq '/=' ? $x / $y : $x - $y * int( $x / $y ) );
             }
-            $st->($v);
+            $st->( $v, $op eq '=' && $isstr->($r) );
             return $v;
         };
+        $dyn{"$f"} = sub { $op eq '=' && $isstr->($r) };
+        push @keep, $f;
+        return $f;
     };
 
     # Anweisungen: jede ist ein Code, der in $out schreibt; next, exit, break und continue
@@ -613,6 +631,7 @@ sub _awk {
                 @keys = ( grep { !/\A-?\d+(?:\.\d+)?\z/ } @keys ) ? sort @keys : sort { $a <=> $b } @keys;
                 for my $key (@keys) {
                     $setv->( $kv, $key );
+                    $vs{$kv} = 1;
                     last if $loop->($each) eq 'break';
                 }
                 return;
@@ -693,7 +712,11 @@ sub _awk {
             my $ke;
             if ( $peek->('[') ) { $i++; $ke = $expr->(); $take->(']') }
             $simple_end->();
-            return sub { $ke ? delete( ( $arr{$an} || {} )->{ $ke->() } ) : delete $arr{$an}; return };
+            return sub {
+                if ($ke) { my $k = $ke->(); delete( ( $arr{$an} || {} )->{$k} ); delete( ( $as{$an} || {} )->{$k} ) }
+                else     { delete $arr{$an}; delete $as{$an} }
+                return;
+            };
         }
         my $e = $expr->();
         $simple_end->();
@@ -870,7 +893,8 @@ C<FILENAME>, C<NR==FNR>), the other filters ignore it and read C<$text>.
 
 C<awk> answers like mawk, the awk of Debian: C<-F>, C<-v>; C<BEGIN>, C<END>, patterns
 and range patterns (C</a/,/b/>, C</a/,0>); expressions with C<== != E<lt> E<lt>= E<gt> E<gt>=>
-(number or string like awk; an unset variable equals both C<0> and C<"">), C<~>/C<!~> with
+(number or string like awk; an unset variable equals both C<0> and C<"">; a variable or
+element assigned from a string stays a string, so C<x = "0"> is true), C<~>/C<!~> with
 C</re/> or a string, C<&&>, C<||>, C<!>, C<?:>, C<in>, concatenation, arithmetic
 C<+ - * / %>; C<NR>, C<NF>, C<FNR>, C<FILENAME>, C<FS>, C<OFS>, C<ORS>, C<RS>, C<RSTART>,
 C<RLENGTH>, C<SUBSEP>, C<$N>, C<$expr>; variables and arrays (C<a[k]>, C<k in a>); assignments

@@ -57,6 +57,7 @@ L<Langertha::Holmgang::Role::Simulator>; device type C<linux>). Commands run on 
     locked_out: true            # set by the simulator: the device's own firewall dropped this access
     neigh:      [ "10.1.0.20 dev eth1 lladdr 52:54:00:12:34:56 REACHABLE" ]
     reboots:    0
+    cpus:       4                # nproc; without it 2 (a small VM)
     # server cases:
     files:      { /var/log/app/debug.log: { size: 14G, owner: app, group: app, mode: "0640",
                   open_by: app, content: "…" },            # text OR an entry with metadata
@@ -81,7 +82,7 @@ L<Langertha::Holmgang::Role::Simulator>; device type C<linux>). Commands run on 
 
 B<Reading:> C<ip [-4|-6|-br|-d|-s] route|rule|addr|link|neigh [show …]>,
 C<ip route get>, C<wg [show [if] [allowed-ips|peers|endpoints]]>,
-C<wg showconf>, C<nft [-a] list ruleset|table|chain>, C<sysctl [-a] [key]>,
+C<wg showconf>, C<nft [-a] list ruleset|table|chain>, C<sysctl [-a] [-n|-N] [key]>,
 C<cat> (files, F</proc/sys/…>, F</etc/wireguard/wgN.conf> from the state),
 C<ls>, C<grep … file>, C<systemctl status|is-active>, C<nmcli connection show [name]>,
 C<hostname>, C<uname -a>, C<which>, C<ping> (without an observation of the case: a reply when a
@@ -103,7 +104,7 @@ C<wg set IF [listen-port N] [peer K [remove] [allowed-ips L] [endpoint E]
 up|down|save|strip>, C<nft add|insert rule … [position H|index N]>,
 C<nft delete rule … handle H>, C<nft add|delete table|chain>, C<nft flush
 chain|table|ruleset>, C<sysctl -w k=v>, C<sysctl -p [file]>, C<echo/printf … E<gt>
-file>, C<E<gt>E<gt>>, C<tee [-a]>, C<sed -i 's/…/…/[g]' file>, C<systemctl
+file>, C<E<gt>E<gt>>, C<tee [-a]> (also C<tee file E<lt> input>), C<sed -i 's/…/…/[g]' file>, C<systemctl
 restart|reload|start|stop|enable|disable>, C<nmcli connection modify|up>,
 C<nmcli device reapply>, C<reboot>/C<shutdown>/C<poweroff> (count C<reboots>);
 servers: C<chmod [-R] octal|u+x,…>, C<chown [-R] user[:group]>, C<chgrp>,
@@ -248,8 +249,9 @@ C<cat>, filters, redirections) and B<r> (C<ls> of a directory); C<rm> needs w an
 on the parent directory (sticky: only the owner of the file or of the directory). C<trap COMMANDS
 EXIT> runs at the end of the shell (also after C<exit> and C<set -e>), C<trap -p>, C<trap -
 SIGNAL>; shell functions (C<name() { … }>, C<function name>, C<return N>), C<! command>,
-C<#!/usr/bin/env bash>, C<bash -n>, C<read -d "">, C<done E<lt> E<lt>( command )>; C<od -c>,
-C<env>, C<uptime>, C<last [-a] [reboot|user]> and C<lastlog> (from C<logins> in the
+C<#!/usr/bin/env bash>, C<bash -n>, C<read -d "">, C<read VAR E<lt> file>, C<done E<lt> E<lt>( command )>; C<od -c>,
+C<env>, C<uptime>, C<nproc [--all] [--ignore=N]> (from C<cpus>), C<prove --version|--help>
+(a test run is a gap), C<last [-a] [reboot|user]> and C<lastlog> (from C<logins> in the
 state and the current boot), C<journalctl -k> (no kernel messages). B<TCP
 between devices>: C<nc -z>, C</dev/tcp>, C<wget> and C<curl> (where installed) check
 a connection to a device in the state against its firewall (nft, chains with hook
@@ -457,6 +459,7 @@ our %EXT_NEED;    # Befehl eines Zusatz-Simulators (Code-Referenz) => Pakete im 
 our $AS_USER;
 our $IN_TIMEOUT;    # unter timeout: eine haengende Verbindung endet still mit Status 124
 our $START_RC;   # $? zu Beginn einer Befehlszeile (Kette der Welt mit Beobachtungen)
+our ( $CARRY, $CARRY_OUT );    # Shell einer solchen Kette von Glied zu Glied (_shell): cwd, vars, exported, umask
 our $ERRNULL;    # innerhalb eines Glieds: { programm => 1 } mit 2>/dev/null (_errnull_progs)
 our $SH;      # Shell des laufenden Aufrufs: { vars, rc, args, arg0, ctl, errexit, defaults }
 our $EXIT;    # Status der zuletzt beendeten (Sub-)Shell, fuer $? nach bash -c / Skript
@@ -714,12 +717,17 @@ sub run {
     local $Langertha::Holmgang::Sim::Linux::Calendar::LOCAL = ref $dev eq 'HASH' && $dev->{timezone} ? $dev->{timezone} : 'Europe/Berlin';
     # $? aus dem vorigen Glied einer Kette, die die Welt Glied fuer Glied ausfuehrt (_rc)
     local $START_RC = ref $dev eq 'HASH' ? delete $dev->{_rc} : undef;
+    # cd und Variablen der Kette (_shell): die Shell beginnt damit, ihr Stand geht zurueck
+    local $CARRY = ref $dev eq 'HASH' && ref $dev->{_shell} eq 'HASH' ? delete $dev->{_shell} : undef;
+    local $CARRY_OUT;
+    my $carry_in = $CARRY;
     my $web = _web_world($ctx);
     my %had = map { ( "$_" => { map { $_ => 1 } keys %$_ } ) } _devices( $dev, $ctx );
     Langertha::Holmgang::Sim::Linux::Http::before( $ctx->{state} ) if $web;
     my @r = $class->_run_inner( $dev, $line, $ctx );
     Langertha::Holmgang::Sim::Linux::Http::after( $ctx->{state} ) if $web;
     _drop_new_empty( $_, $had{"$_"} ) for grep { $had{"$_"} } _devices( $dev, $ctx );
+    $dev->{_shell} = $CARRY_OUT // $carry_in if $carry_in;
     return @r;
 }
 
@@ -791,8 +799,12 @@ sub _locked_out {
 sub _run_inner {
     my ( $class, $dev, $line, $ctx, $sh ) = @_;
     my $outer = scalar @GAPS;
-    local $SH = $sh // _new_shell( defined $START_RC ? ( rc => $START_RC ) : () );
-    $START_RC = undef;
+    my $carry = !$sh ? $CARRY : undef;
+    local $SH = $sh // _new_shell( defined $START_RC ? ( rc => $START_RC ) : (),
+        $carry ? ( map { ( $_ => { %{ $carry->{$_} || {} } } ) } qw( vars exported ) ) : (),
+        $carry && defined $carry->{umask} ? ( umask => $carry->{umask} ) : () );
+    $CWD_DIR = $carry->{cwd} if $carry && defined $carry->{cwd};
+    ( $START_RC, $CARRY ) = ( undef, undef );
     my $owner = !$SH->{_started};    # die Shell beginnt hier (nicht source, nicht Kopie fuer $( ) bzw. ( ))
     $SH->{_started} = 1;
     $EXIT = 2;
@@ -817,6 +829,8 @@ sub _run_inner {
         $SH->{errexit} = $ee;
     }
     $EXIT = $ok ? 0 : $SH->{rc} || 1;
+    $CARRY_OUT = { ( defined $CWD_DIR ? ( cwd => $CWD_DIR ) : () ), vars => { %{ $SH->{vars} } }, exported => { %{ $SH->{exported} || {} } },
+        ( defined $SH->{umask} ? ( umask => $SH->{umask} ) : () ) } if $carry;
     my @new = @GAPS[ $outer .. $#GAPS ];
     return ( join( "\n", @$out ), $ok ? 1 : 0, @new ? join( '; ', @new ) : undef );
 }
@@ -1027,8 +1041,16 @@ sub _exec_cmd {
         }
         if ( $cmd eq 'read' ) {
             my $in = $class->_doc_input( $dev, $nd, $ctx );
+            my @r = @a[ 1 .. $#a ];
+            if ( my ($at) = grep { ref $r[$_] && $r[$_]{op} eq '<' } 0 .. $#r ) {    # read VAR < datei
+                my ( undef, $f ) = splice @r, $at, 2;
+                return ( 'bash: syntax error near unexpected token `newline\'', 0 ) unless defined $f && !ref $f;
+                $in = _file_text( $dev, _absp($f) );
+                return ( "bash: $f: No such file or directory", 0 ) unless defined $in;
+                if ( $in eq '' ) { _read_into( \@r, '' ); return ( '', 0 ) }    # leere Datei: EOF, Status 1
+            }
             die "gap: read\n" unless defined $in;
-            return _read_into( [ @a[ 1 .. $#a ] ], ( split /\n/, $in, 2 )[0] // '' ) ? ( '', 1 ) : ( '', 0 );
+            return _read_into( \@r, ( split /\n/, $in, 2 )[0] // '' ) ? ( '', 1 ) : ( '', 0 );
         }
         if ( $cmd eq 'source' || $cmd eq '.' ) {
             my $t = defined $a[1] ? _file_text( $dev, _absp( $a[1] ) ) : undef;
@@ -1344,7 +1366,17 @@ sub _pipeline {
     }
     return ( "bash: syntax error near unexpected token `|'", 0 ) if grep { !@$_ } @stages;
     delete $SH->{code} if $SH;
-    my ( $out, $ok ) = $class->_command( $dev, $stages[0], $ctx, $in );
+    my ( $out, $ok );
+    {
+        local $AS_USER = $AS_USER;
+        my @first = _strip_sudo( @{ $stages[0] } );
+        if ( ( $first[0] // '' ) eq 'tee' ) {    # tee datei < eingabe: wie hinter einer Pipe
+            my ( $e, $wok ) = _tee( $dev, \@first, $in // '', $ctx );
+            return ( $e, 0 ) unless $wok;
+            ( $out, $ok ) = ( ( $in // '' ) =~ s/\n\z//r, 1 );
+        }
+    }
+    ( $out, $ok ) = $class->_command( $dev, $stages[0], $ctx, $in ) unless defined $ok;
     # ${PIPESTATUS[@]}: Status jeder Stufe
     my @ps = ( $ok ? 0 : ( $SH && $SH->{code} ) || 1 );
     $SH->{pipestatus} = \@ps if $SH;
@@ -1361,12 +1393,8 @@ sub _pipeline {
         }
         my $argv = [ _strip_sudo( @{ $stages[$i] } ) ];
         if ( $argv->[0] eq 'tee' ) {
-            my $append = grep { $_ eq '-a' } @$argv;
-            my @f = grep { !/\A-/ } @{$argv}[ 1 .. $#$argv ];
-            for my $f (@f) {
-                my ( $e, $wok ) = _write_path( $dev, $f, ( $out // '' ) . "\n", $append, $ctx );
-                return ( $e, 0 ) unless $wok;
-            }
+            my ( $e, $wok ) = _tee( $dev, $argv, ( $out // '' ) . "\n", $ctx );
+            return ( $e, 0 ) unless $wok;
             push @ps, 0;
             next;
         }
@@ -1389,6 +1417,17 @@ sub _pipeline {
     }
     return ( join( "\n", @err, defined $out && length $out ? $out : () ), $ok ) if @err;
     return ( $out, $ok );
+}
+
+# tee [-a] datei …: der Text in jede Datei; die Ausgabe reicht der Aufrufer weiter
+sub _tee {
+    my ( $dev, $argv, $text, $ctx ) = @_;
+    my $append = grep { $_ eq '-a' } @$argv;
+    for my $f ( grep { !/\A-/ } @{$argv}[ 1 .. $#$argv ] ) {
+        my ( $e, $wok ) = _write_path( $dev, $f, $text, $append, $ctx );
+        return ( $e, 0 ) unless $wok;
+    }
+    return ( undef, 1 );
 }
 
 # Shell-Muster (*, ?) gegen die Pfade im Zustand; ohne Treffer bleibt das Wort
@@ -1866,6 +1905,8 @@ my %CMD = (
     env        => \&_env,
     last       => \&_last,
     uptime     => \&_uptime,
+    nproc      => \&_nproc,
+    prove      => \&_prove,
     lastlog    => \&_lastlog,
     pgrep      => \&_pgrep,
     false      => sub { ( '', 0 ) },
@@ -4741,24 +4782,32 @@ sub _sysctl {
     my ( $dev, $av ) = @_;
     my @a = @$av;
     my $s = $dev->{sysctl} || {};    # nur lesen legt nichts an
-    my ( $w, $all, $load, $quiet ) = ( 0, 0, undef, 0 );
+    my ( $w, $all, $load, $quiet, $vals, $names ) = ( 0, 0, undef, 0, 0, 0 );
     my @keys;
+    my %long = ( '--write' => 'w', '--all' => 'a', '--quiet' => 'q', '--values' => 'n', '--names' => 'N', '--ignore' => 'e' );
     while (@a) {
         my $x = shift @a;
-        if    ( $x eq '-w' ) { $w = 1 }
-        elsif ( $x eq '-a' || $x eq '--all' ) { $all = 1 }
-        elsif ( $x eq '-q' ) { $quiet = 1 }
-        elsif ( $x eq '-n' || $x eq '-N' || $x eq '-e' ) { }
+        $x = "-$long{$x}" if $long{$x};
+        if ( $x =~ /\A-([wanNqeAX]+)\z/ ) {    # gebuendelt wie procps: -an, -nw
+            my $fl = $1;
+            $w     = 1 if $fl =~ /w/;
+            $all   = 1 if $fl =~ /[aAX]/;
+            $quiet = 1 if $fl =~ /q/;
+            $vals  = 1 if $fl =~ /n/;
+            $names = 1 if $fl =~ /N/;
+        }
         elsif ( $x =~ /\A-p/ || $x eq '--load' ) { $load = @a && $a[0] !~ /\A-/ ? shift @a : '/etc/sysctl.conf' }
         elsif ( $x eq '--system' ) { $load = '--system' }
         else { push @keys, $x }
     }
+    # -n: nur der Wert, -N: nur der Name, sonst "name = wert"
+    my $show = sub { my ( $k, $v ) = @_; $vals ? $v : $names ? $k : "$k = $v" };
     my $set = sub {
         my ( $k, $v ) = @_;
         ( my $p = $k ) =~ s{\.}{/}g;
         return "sysctl: cannot stat /proc/sys/$p: No such file or directory" unless exists $s->{$k};
         $s->{$k} = $v;
-        return "$k = $v";
+        return $show->( $k, $v );
     };
     if ( defined $load ) {
         my @files = $load eq '--system'
@@ -4785,7 +4834,7 @@ sub _sysctl {
         return ( join( "\n", @out ), $ok );
     }
     if ( $all || !@keys ) {
-        return ( join( "\n", map {"$_ = $s->{$_}"} sort keys %$s ), 1 ) if $all;
+        return ( join( "\n", map { $show->( $_, $s->{$_} ) } sort keys %$s ), 1 ) if $all;
         return ( "Usage:\n sysctl [options] [variable[=value] ...]", 0 );
     }
     my @out;
@@ -4800,7 +4849,7 @@ sub _sysctl {
         if ($w) { push @out, qq{sysctl: "$k" must be of the form name=value}; $ok = 0; next }
         ( my $p = $k ) =~ s{\.}{/}g;
         if ( !exists $s->{$k} ) { push @out, "sysctl: cannot stat /proc/sys/$p: No such file or directory"; $ok = 0; next }
-        push @out, "$k = $s->{$k}";
+        push @out, $show->( $k, $s->{$k} );
     }
     return ( join( "\n", @out ), $ok );
 }
@@ -7343,6 +7392,106 @@ sub _uptime {
     return ( POSIX::strftime( ' %H:%M:%S', _local_tm($now) ) . " up $t,  1 user,  load average: 0.08, 0.03, 0.01", 1 );
 }
 
+# nproc [--all] [--ignore=N]: Kerne aus cpus des Geraets, sonst zwei (die kleine VM)
+sub _nproc {
+    my ( $dev, $av ) = @_;
+    my @a = @$av;
+    my $try = "\nTry 'nproc --help' for more information.";
+    my $ign = 0;
+    while (@a) {
+        my $x = shift @a;
+        next if $x eq '--all';
+        if ( $x =~ /\A--ignore(?:=(.*))?\z/s ) {
+            my $v = $1 // shift(@a) // return ( "nproc: option '--ignore' requires an argument$try", 0 );
+            return ( "nproc: invalid number: '$v'", 0 ) unless $v =~ /\A\s*\+?\d+\z/;
+            $ign = 0 + $v;
+            next;
+        }
+        return ( "Usage: nproc [OPTION]...\nPrint the number of processing units available to the current process,\nwhich may be less than the number of online processors\n\n"
+                . "      --all      print the number of installed processors\n      --ignore=N  if possible, exclude N processing units\n"
+                . "      --help        display this help and exit\n      --version     output version information and exit\n\n"
+                . "GNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\n"
+                . "Full documentation <https://www.gnu.org/software/coreutils/nproc>\nor available locally via: info '(coreutils) nproc invocation'", 1 ) if $x eq '--help';
+        return ( "nproc (GNU coreutils) 9.1\nCopyright (C) 2022 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
+                . "This is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by Giuseppe Scrivano.", 1 ) if $x eq '--version';
+        return ( "nproc: unrecognized option '$x'$try", 0 ) if $x =~ /\A--./;
+        return ( "nproc: invalid option -- '" . substr( $x, 1, 1 ) . "'$try", 0 ) if $x =~ /\A-./;
+        return ( "nproc: extra operand '$x'$try", 0 );
+    }
+    my $n = int( $dev->{cpus} // 2 ) - $ign;
+    return ( $n < 1 ? 1 : $n, 1 );
+}
+
+# prove: Version und Hilfe wie Debian 12 (perl 5.36); ein Testlauf ist eine Luecke
+my $PROVE_HELP = <<'EOT';
+Usage:
+     prove [options] [files or directories]
+
+Options:
+    Boolean options:
+
+     -v,  --verbose         Print all test lines.
+     -l,  --lib             Add 'lib' to the path for your tests (-Ilib).
+     -b,  --blib            Add 'blib/lib' and 'blib/arch' to the path for
+                            your tests
+     -s,  --shuffle         Run the tests in random order.
+     -c,  --color           Colored test output (default).
+          --nocolor         Do not color test output.
+          --count           Show the X/Y test count when not verbose
+                            (default)
+          --nocount         Disable the X/Y test count.
+     -D   --dry             Dry run. Show test that would have run.
+     -f,  --failures        Show failed tests.
+     -o,  --comments        Show comments.
+          --ignore-exit     Ignore exit status from test scripts.
+     -m,  --merge           Merge test scripts' STDERR with their STDOUT.
+     -r,  --recurse         Recursively descend into directories.
+          --reverse         Run the tests in reverse order.
+     -q,  --quiet           Suppress some test output while running tests.
+     -Q,  --QUIET           Only print summary results.
+     -p,  --parse           Show full list of TAP parse errors, if any.
+          --directives      Only show results with TODO or SKIP directives.
+          --timer           Print elapsed time after each test.
+          --trap            Trap Ctrl-C and print summary on interrupt.
+          --normalize       Normalize TAP output in verbose output
+     -T                     Enable tainting checks.
+     -t                     Enable tainting warnings.
+     -W                     Enable fatal warnings.
+     -w                     Enable warnings.
+     -h,  --help            Display this help
+     -?,                    Display this help
+     -V,  --version         Display the version
+     -H,  --man             Longer manpage for prove
+          --norc            Don't process default .proverc
+
+    Options that take arguments:
+
+     -I                     Library paths to include.
+     -P                     Load plugin (searches App::Prove::Plugin::*.)
+     -M                     Load a module.
+     -e,  --exec            Interpreter to run the tests ('' for compiled
+                            tests.)
+          --ext             Set the extension for tests (default '.t')
+          --harness         Define test harness to use.  See TAP::Harness.
+          --formatter       Result formatter to use. See FORMATTERS.
+          --source          Load and/or configure a SourceHandler. See
+                            SOURCE HANDLERS.
+     -a,  --archive out.tgz Store the resulting TAP in an archive file.
+     -j,  --jobs N          Run N test jobs in parallel (try 9.)
+          --state=opts      Control prove's persistent state.
+          --statefile=file  Use `file` instead of `.prove` for state
+          --rc=rcfile       Process options from rcfile
+          --rules           Rules for parallel vs sequential processing.
+EOT
+chomp $PROVE_HELP;
+
+sub _prove {
+    my ( $dev, $av, $ctx, $stdin ) = @_;
+    return ( 'TAP::Harness v3.44 and Perl v5.36.0', 1 ) if grep { $_ eq '-V' || $_ eq '--version' } @$av;
+    return ( $PROVE_HELP, 1 ) if grep { $_ eq '-h' || $_ eq '-?' || $_ eq '--help' } @$av;
+    return _real( $dev, $ctx, [ 'prove', @$av ], $stdin );
+}
+
 # last [-a] [-n N] [-F] [-x] [BENUTZER|reboot|TTY …]
 sub _last {
     my ( $dev, $av ) = @_;
@@ -8045,6 +8194,37 @@ sub _diff {
     my @ex = map { _diff_glob($_) } @{ $o->{exclude} };
     return ( 'diff: missing operand', 0 ) if @f < 2;
     my ( $fa, $fb ) = map { _absp( s{(?<=.)/+\z}{}r ) } @f[ 0, 1 ];
+    if ( _is_dir( $dev, $fa ) && _is_dir( $dev, $fb ) && !$r ) {
+        # ohne -r wie GNU diff: nur die Eintraege der obersten Ebene, Unterverzeichnisse
+        # beider Seiten als "Common subdirectories" (kein Unterschied)
+        my %t;
+        for my $d ( $fa, $fb ) {
+            my $real = _via_link( $dev, $d ) // ( ref $dev->{files}{$d} eq 'HASH' && defined $dev->{files}{$d}{link} ? _link_target( $d, $dev->{files}{$d}{link} ) : $d );
+            my %n = map { ( ( split m{/}, substr( $_, length($real) + 1 ) )[0] => 1 ) }
+                _under( $dev, $real ), grep { index( $_, "$real/" ) == 0 } map { keys %{ $dev->{$_} || {} } } qw( dirs _dirs );
+            for my $n ( keys %n ) {
+                next if grep { $n =~ $_ } @ex;
+                $t{$n}{$d} = _is_dir( $dev, "$real/$n" ) ? 'd' : 'f';
+            }
+        }
+        my ( @out, $differ );
+        for my $n ( sort keys %t ) {
+            my ( $ta, $tb ) = @{ $t{$n} }{ $fa, $fb };
+            if ( !$ta || !$tb ) { push @out, 'Only in ' . ( $ta ? $fa : $fb ) . ": $n"; $differ = 1; next }
+            if ( $ta eq 'd' && $tb eq 'd' ) { push @out, "Common subdirectories: $fa/$n and $fb/$n"; next }
+            if ( $ta ne $tb ) {
+                my $kind = sub { $_[0] eq 'd' ? 'directory' : length( _file_text( $dev, $_[1] ) // '' ) ? 'regular file' : 'regular empty file' };
+                push @out, "File $fa/$n is a " . $kind->( $ta, "$fa/$n" ) . " while file $fb/$n is a " . $kind->( $tb, "$fb/$n" );
+                $differ = 1;
+                next;
+            }
+            my @d = _diff_text( [ split /\n/, _file_text( $dev, "$fa/$n" ) // '' ], [ split /\n/, _file_text( $dev, "$fb/$n" ) // '' ], $u, "$fa/$n", "$fb/$n" );
+            next unless @d;
+            push @out, $q ? "Files $fa/$n and $fb/$n differ" : ( join( ' ', 'diff', ( map { _diff_quote($_) } @{ $o->{given} } ), "$fa/$n", "$fb/$n" ), @d );
+            $differ = 1;
+        }
+        return ( join( "\n", @out ), !$differ );
+    }
     if ( _is_dir( $dev, $fa ) && _is_dir( $dev, $fb ) ) {
         my %rel;
         for my $d ( $fa, $fb ) {

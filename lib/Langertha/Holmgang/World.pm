@@ -57,7 +57,8 @@ filters behind a C<|> applied. C<error: true> makes the call fail. An
 observation never changes the state. On a C<linux> device a command chain
 (C<a && b; c>) is answered link by link: an observation for its link, the
 simulator for the others, with C<&&>, C<||> and C<$?> following the exit
-status.
+status; C<cd>, shell variables and C<umask> carry from one link to the
+next as in one shell.
 
 =item 2. The B<simulator> of the device type (C<run_command>, C<write_file>,
 or the tool of an answer world), through L<Langertha::Holmgang::Simulators>.
@@ -272,6 +273,7 @@ sub _observed_command {
   return unless grep { defined( ( $self->_observe( { %$args, command => $_->[1] } ) )[0] ) } @chain;
   my ( @out, @gaps );
   my $ok = 1;
+  my $shell = {};    # cd, variables and umask of the shell, from link to link (_shell)
   for my $g ( @chain ) {
     my ( $op, $cmd ) = @$g;
     next if $op eq '&&' && !$ok || $op eq '||' && $ok;
@@ -280,8 +282,10 @@ sub _observed_command {
     my $next = $self->clone( $self->state );
     # status of the previous link as $? (a trace the simulator takes out again)
     $next->{$host}{_rc} = $ok ? 0 : 1 if ref $next->{$host} eq 'HASH';
+    $next->{$host}{_shell} = $shell if ref $next->{$host} eq 'HASH';
     my ( $died, $t, $k, $gap ) = _guarded( sub { $self->simulators->run_command( $next, $host, $cmd ) } );
     delete $next->{$host}{_rc} if ref $next->{$host} eq 'HASH';
+    $shell = delete( $next->{$host}{_shell} ) // $shell if ref $next->{$host} eq 'HASH';
     $self->_set_state($next) unless $died;
     push @out, $t if defined $t && length $t;
     push @gaps, $gap if defined $gap;

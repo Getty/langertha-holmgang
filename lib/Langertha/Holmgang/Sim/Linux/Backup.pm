@@ -35,9 +35,12 @@ Commands: C<tar -c|-x|-t [-z|-j|-J] [-v] -f archive [-C dir] [--strip-components
 with owner, mode and time; without C<-C> into the current directory, default
 F</root>), C<rsync [-a|-r|-p|-o|-g|-t|-v|-n|-c|-I|-h|-P] [--delete] [--exclude=pattern]
 source … dest> (local and C<host:path> to another device; a trailing slash on
-the source = contents instead of the directory; C<-v> and C<-n> list only what the
-quick check would transfer: a file whose size and C<mtime> match the target's,
-with C<-c> whose content matches, is left out, with C<-I> nothing is), C<sha256sum [-c list] file …>
+the source = contents instead of the directory; C<-v> lists like rsync: the
+C<--delete> lines first, C<created directory DST>, then per directory the files and
+after them the subdirectories with a trailing slash, a directory only where the target
+lacks it, and only what the quick check would transfer: a file whose size and C<mtime>
+match the target's, with C<-c> whose content matches, is left out, with C<-I> nothing
+is; C<-n> changes nothing and without C<-v> prints nothing), C<sha256sum [-c list] file …>
 (checksum from the entry's C<sha256>, else from the content), C<gzip -t>.
 
 B<restic>: repositories live on the device that holds them:
@@ -57,7 +60,9 @@ C<--include>, C<--exclude>, C<--keep-last|hourly|daily|weekly|monthly|yearly N>,
 C<--group-by>, C<--prune>, C<--dry-run>. C<forget> computes retention like
 restic (per group of host and paths, newest first, per rule one snapshot per
 day/week/month); forgotten data is freed only by C<prune> (or C<--prune>);
-C<prune --dry-run> reports it and frees nothing.
+C<prune --dry-run> reports it and frees nothing; C<forget --dry-run> names the
+snapshots it would remove (C<Would have removed the following snapshots:>), with
+C<--prune> followed by the C<prune --dry-run> report.
 
 =cut
 
@@ -393,6 +398,7 @@ sub rsync {
         elsif ( $x eq '--ignore-times' ) { $o{I} = 1 }
         elsif ( $x eq '--archive' ) { $o{a} = 1 }
         elsif ( $x eq '--recursive' ) { $o{r} = 1 }
+        elsif ( $x eq '--verbose' ) { $o{v} = 1 }
         elsif ( $x eq '-e' || $x eq '--rsh' ) { shift @a }
         elsif ( $x =~ /\A--/ ) { }
         elsif ( $x =~ /\A-([a-zA-Z]+)\z/ ) { $o{$_} = 1 for split //, $1 }
@@ -405,64 +411,145 @@ sub rsync {
     my ( $dd, $dp, $de ) = _loc( $dev, $ctx, $dst_spec );
     return ( "$de\nrsync: connection unexpectedly closed (0 bytes received so far) [sender]\nrsync error: unexplained error (code 255) at io.c(231) [sender=3.2.7]", 0 ) if $de;
     $dp =~ s{(?<=.)/+\z}{};
-    my ( @out, %sent );
-    my $err;
+    # -v: "created directory ZIEL", wenn rsync das Ziel als Verzeichnis anlegt (nur die letzte Stufe)
+    my ( %made, @made );
+    my $make = sub {
+        return if $made{$dp}++ || _L( '_is_dir', $dd, $dp ) || _entry( $dd, $dp );
+        push @made, 'created directory ' . ( "$dd" eq "$dev" ? $dst_spec : $dst_spec =~ s{\A[^:]*:}{}r ) =~ s{(?<=.)/+\z}{}r;
+    };
+    # Eintraege in der Reihenfolge von rsync: je Verzeichnis seine Zeile, dann seine Dateien,
+    # dann die Unterverzeichnisse (nach Namen); Loeschungen mit --delete vorab
+    my ( @items, %tree, @err );
     for my $s (@args) {
         my $slash = $s =~ m{/\z};
         my ( $sd, $sp, $se ) = _loc( $dev, $ctx, $s );
         return ( "$se\nrsync: connection unexpectedly closed (0 bytes received so far) [Receiver]\nrsync error: unexplained error (code 255) at io.c(231) [Receiver=3.2.7]", 0 ) if $se;
         $sp =~ s{(?<=.)/+\z}{};
-        my @files;
+        ( my $b = $sp ) =~ s{.*/}{};
         if ( _entry( $sd, $sp ) ) {
-            ( my $b = $sp ) =~ s{.*/}{};
-            my $to = _L( '_is_dir', $dd, $dp ) || $dst_spec =~ m{/\z} || @args > 1 ? "$dp/$b" : $dp;
-            push @files, [ $sp, $to, $b ];
-        }
-        elsif ( _L( '_is_dir', $sd, $sp ) ) {
-            if ( !$rec ) { push @out, "skipping directory $sp"; next }
-            ( my $b = $sp ) =~ s{.*/}{};
-            my $root = $slash ? $dp : ( $dp eq '/' ? '' : $dp ) . "/$b";
-            for my $f ( _L( '_under', $sd, $sp ) ) {
-                my $rel = substr( $f, length($sp) + 1 );
-                my $xrel = $slash ? $rel : "$b/$rel";
-                next if _ex_match( $xrel, \@ex );
-                push @files, [ $f, "$root/$rel", $xrel ];
-            }
-            $sent{$root} = { map { $_->[1] => 1 } @files } if $o{delete};
-            $sent{$root}{__root} = $slash ? '' : $b if $o{delete};
-        }
-        else {
-            push @out, "rsync: [sender] change_dir \"$sp\" failed: No such file or directory (2)";
-            $err = 1;
+            my $into = _L( '_is_dir', $dd, $dp ) || $dst_spec =~ m{/\z} || @args > 1;
+            $make->() if $into;
+            push @items, [ 'f', $sd, $sp, $into ? "$dp/$b" : $dp, $b ];
             next;
         }
-        for my $f (@files) {
-            my ( $from, $to, $rel ) = @$f;
-            push @out, $rel if ( $o{v} || $o{n} ) && !_uptodate( _entry( $sd, $from ), _entry( $dd, $to ), \%o );
-            next if $o{n};
-            my $e = copy_entry( _entry( $sd, $from ), $keep );
-            if ( !$keep && $o{p} ) { $e->{mode} = _entry( $sd, $from )->{mode} if ref _entry( $sd, $from ) eq 'HASH' && defined _entry( $sd, $from )->{mode} }
-            if ( !$keep && $o{t} ) { $e->{mtime} = _entry( $sd, $from )->{mtime} if defined _entry( $sd, $from )->{mtime} }
-            _put( $dd, $to, $e );
+        if ( !_L( '_is_dir', $sd, $sp ) ) {
+            push @items, [ 'e', "rsync: [sender] change_dir \"$sp\" failed: No such file or directory (2)" ];
+            next;
         }
-    }
-    if ( $o{delete} ) {
-        for my $root ( sort keys %sent ) {
-            my $have = $sent{$root};
-            for my $f ( _L( '_under', $dd, $root ) ) {
-                next if $have->{$f};
-                my $rel = substr( $f, length($root) + 1 );
-                my $xrel = length $have->{__root} ? "$have->{__root}/$rel" : $rel;
-                next if !$o{delexcl} && _ex_match( $xrel, \@ex );
-                push @out, "deleting $rel" if $o{v} || $o{n};
-                delete $dd->{files}{$f} unless $o{n};
-            }
+        if ( !$rec ) { push @items, [ 'e', "skipping directory $sp" ]; next }
+        $make->();
+        my $root = $slash ? $dp : ( $dp eq '/' ? '' : $dp ) . "/$b";
+        my $pre  = $slash ? '' : "$b/";
+        # Baum der Quelle: Dateien, ihre Verzeichnisse, angelegte (auch leere) Verzeichnisse
+        my ( %file, %dir, %has );
+        $dir{''} = 1;
+        for my $f ( _L( '_under', $sd, $sp ) ) {
+            my $rel = substr( $f, length($sp) + 1 );
+            next if _ex_match( "$pre$rel", \@ex );
+            $file{$rel} = 1;
+            my @seg = split m{/}, $rel;
+            $dir{ join '/', @seg[ 0 .. $_ ] } = $has{ join '/', @seg[ 0 .. $_ ] } = 1 for 0 .. $#seg - 1;
+            $has{''} = 1;
         }
+        for my $d ( map { keys %{ $sd->{$_} || {} } } qw( dirs _dirs ) ) {
+            next unless index( $d, "$sp/" ) == 0;
+            my $rel = substr( $d, length($sp) + 1 );
+            next if _ex_match( "$pre$rel", \@ex );
+            my @seg = split m{/}, $rel;
+            $dir{ join '/', @seg[ 0 .. $_ ] } = 1 for 0 .. $#seg;
+        }
+        $tree{$root} = { file => \%file, dir => \%dir, pre => $pre };
+        my $walk;
+        $walk = sub {
+            my ($r) = @_;
+            my $in = sub { my ($x) = @_; $r eq '' ? $x !~ m{/} : index( $x, "$r/" ) == 0 && substr( $x, length($r) + 1 ) !~ m{/} };
+            push @items, [ 'd', $sd, $r eq '' ? $sp : "$sp/$r", $r eq '' ? $root : "$root/$r", $r eq '' ? ( $slash ? './' : "$b/" ) : "$pre$r/", !$has{$r} ];
+            push @items, map { [ 'f', $sd, "$sp/$_", "$root/$_", "$pre$_" ] } sort grep { $in->($_) } keys %file;
+            $walk->($_) for sort grep { $_ ne '' && $in->($_) } keys %dir;
+        };
+        $walk->('');
     }
-    unshift @out, 'sending incremental file list' if $o{v} || $o{n};
-    push @out, '', 'sent 1,024 bytes  received 64 bytes  2,176.00 bytes/sec', 'total size is 4,096  speedup is 3.76' . ( $o{n} ? ' (DRY RUN)' : '' ) if $o{v} || $o{n};
-    push @out, 'rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1338) [sender=3.2.7]' if $err;
-    return ( join( "\n", @out ), $err ? 0 : 1 );
+    my @list;
+    for my $it (@items) {
+        my ( $k, $sd, $from, $to, $line, $empty ) = @$it;
+        if ( $k eq 'e' ) { push @list, $sd; push @err, 1 if $sd =~ /\Arsync:/; next }
+        if ( $k eq 'd' ) {
+            next if _L( '_is_dir', $dd, $to );
+            push @list, $line if $o{v};
+            next if $o{n} || !$empty;
+            my $de = ( $sd->{dirs} || {} )->{$from};
+            $dd->{dirs}{$to} = $keep && ref $de eq 'HASH' ? {%$de} : {};    # leer: sonst gaebe es es nicht
+            next;
+        }
+        push @list, $line if $o{v} && !_uptodate( _entry( $sd, $from ), _entry( $dd, $to ), \%o );
+        next if $o{n};
+        my $e = copy_entry( _entry( $sd, $from ), $keep );
+        if ( !$keep && $o{p} ) { $e->{mode} = _entry( $sd, $from )->{mode} if ref _entry( $sd, $from ) eq 'HASH' && defined _entry( $sd, $from )->{mode} }
+        if ( !$keep && $o{t} ) { $e->{mtime} = _entry( $sd, $from )->{mtime} if defined _entry( $sd, $from )->{mtime} }
+        _put( $dd, $to, $e );
+    }
+    my @del = $o{delete} ? map { _rsync_delete( $dd, $_, $tree{$_}, \@ex, \%o ) } sort keys %tree : ();
+    my @out = ( ( $o{v} ? ( @made, @del ) : () ), @list );
+    unshift @out, 'sending incremental file list' if $o{v};
+    push @out, '', 'sent 1,024 bytes  received 64 bytes  2,176.00 bytes/sec', 'total size is 4,096  speedup is 3.76' . ( $o{n} ? ' (DRY RUN)' : '' ) if $o{v};
+    push @out, 'rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1338) [sender=3.2.7]' if @err;
+    return ( join( "\n", @out ), @err ? 0 : 1 );
+}
+
+# --delete: was im Ziel nicht (mehr) in der Quelle ist, je Verzeichnis rueckwaerts wie
+# rsync (erst der Inhalt eines Verzeichnisses, dann es selbst), dann die Unterverzeichnisse;
+# ohne -n geloescht. Die Zeilen "deleting …" (nur mit -v ausgegeben)
+sub _rsync_delete {
+    my ( $dd, $root, $src, $ex, $o ) = @_;
+    my $pre = $src->{pre};
+    my ( %file, %dir );
+    for my $f ( _L( '_under', $dd, $root ) ) {
+        my $rel = substr( $f, length($root) + 1 );
+        $file{$rel} = 1;
+        my @seg = split m{/}, $rel;
+        $dir{ join '/', @seg[ 0 .. $_ ] } = 1 for 0 .. $#seg - 1;
+    }
+    for my $d ( map { keys %{ $dd->{$_} || {} } } qw( dirs _dirs ) ) {
+        next unless index( $d, "$root/" ) == 0;
+        my @seg = split m{/}, substr( $d, length($root) + 1 );
+        $dir{ join '/', @seg[ 0 .. $_ ] } = 1 for 0 .. $#seg;
+    }
+    my $kids = sub {
+        my ($r) = @_;
+        my $in = sub { my ($x) = @_; $r eq '' ? $x !~ m{/} : index( $x, "$r/" ) == 0 && substr( $x, length($r) + 1 ) !~ m{/} };
+        return ( [ sort grep { $in->($_) } keys %file ], [ sort grep { $in->($_) } keys %dir ] );
+    };
+    my $skip = sub { !$o->{delexcl} && _ex_match( "$pre$_[0]", $ex ) };
+    my @out;
+    my $gone = sub {
+        my ( $rel, $is_dir ) = @_;
+        push @out, "deleting $pre$rel" . ( $is_dir ? '/' : '' );
+        return if $o->{n};
+        delete $dd->{$_}{"$root/$rel"} for grep { ref $dd->{$_} eq 'HASH' } $is_dir ? qw( dirs _dirs ) : 'files';
+    };
+    my $all;
+    $all = sub {    # ein Verzeichnis, das es in der Quelle nicht gibt: alles darin
+        my ($r) = @_;
+        my ( $f, $d ) = $kids->($r);
+        for my $x ( reverse @$f, @$d ) {
+            next if $skip->($x);
+            if ( $dir{$x} && !$file{$x} ) { $all->($x); $gone->( $x, 1 ) }
+            else { $gone->( $x, 0 ) }
+        }
+    };
+    my $walk;
+    $walk = sub {
+        my ($r) = @_;
+        my ( $f, $d ) = $kids->($r);
+        for my $x ( reverse @$f, @$d ) {
+            next if $skip->($x);
+            if ( $dir{$x} && !$file{$x} ) { next if $src->{dir}{$x}; $all->($x); $gone->( $x, 1 ) }
+            elsif ( !$src->{file}{$x} ) { $gone->( $x, 0 ) }
+        }
+        $walk->($_) for grep { $src->{dir}{$_} } @$d;
+    };
+    $walk->('');
+    return @out;
 }
 
 # --- restic --------------------------------------------------------------------------
@@ -646,7 +733,7 @@ sub restic {
             for my $id (@rest) {
                 my $s = _find_snap( $r, $id, %f ) or return ( "Fatal: invalid id \"$id\": no matching ID found for prefix \"$id\"", 0 );
                 $gone{ $s->{id} } = 1;
-                push @l, "removed snapshot " . substr( $s->{id}, 0, 8 );
+                push @l, "removed snapshot " . substr( $s->{id}, 0, 8 ) unless $o{dry};
             }
         }
         else {
@@ -667,9 +754,14 @@ sub restic {
                 $gone{ $_->{id} } = 1 for @$rm;
             }
         }
+        my $free = 0;
+        $free += _L( '_bytes', $_->{unique} // 0 ) for grep { $gone{ $_->{id} } } @snaps;
+        if ( $o{dry} && %gone ) {    # wie restic 0.14: die IDs; mit --prune die Probe, nichts freigegeben
+            push @l, 'Would have removed the following snapshots:', '{' . join( ' ', sort map { substr $_, 0, 8 } keys %gone ) . '}';
+            push @l, '', scalar( keys %gone ) . ' snapshots have been removed, running prune',
+                _prune( { %$r, prunable => _L( '_human', _L( '_bytes', $r->{prunable} // 0 ) + $free ) }, 1 ) if $o{prune};
+        }
         unless ( $o{dry} ) {
-            my $free = 0;
-            $free += _L( '_bytes', $_->{unique} // 0 ) for grep { $gone{ $_->{id} } } @snaps;
             $r->{snapshots} = [ grep { !$gone{ $_->{id} } } @snaps ];
             $r->{prunable} = _L( '_human', _L( '_bytes', $r->{prunable} // 0 ) + $free ) if $free;
             push @l, _prune($r) if $o{prune};

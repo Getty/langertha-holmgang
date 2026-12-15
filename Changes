@@ -204,6 +204,17 @@ Revision history for Langertha-Holmgang
     digest. Optional: older reports read it as null and merge with newer
     ones
   - The report's generator names the perl version and the platform
+  - Linux simulator: cd, variables and umask carry across the links of a
+    chain answered partly by observations; tee and read take input from a
+    file (< file); sysctl -n and -N print only the value or the name; prove
+    answers --version and --help (a test run is a simulation gap); nproc
+    from the new state key cpus; rsync lists like rsync (nothing without
+    -v, directories with a trailing slash, files before subdirectories,
+    created directory); restic forget --dry-run names the snapshots it
+    would remove; diff of two directories without -r reports Only in,
+    Common subdirectories and directory against file like GNU diff; awk
+    keeps a variable assigned from a string a string, as mawk does
+    (x = "0" is true)
 
 0.002    2026-11-19 18:21:03Z
   - cpanfile declares the core modules the code loads but did not list:

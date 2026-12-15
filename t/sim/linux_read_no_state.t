@@ -86,10 +86,11 @@ subtest 'rsync -n sieht das Ziel' => sub {
     my $skip = need_parts('Backup');
     plan skip_all => $skip if $skip;
     my $base = { srv => { type => 'linux', interfaces => { eth0 => { addr => ['10.0.0.2/24'], state => 'UP' } },
+        dirs  => { '/backup' => {} },
         files => { '/srv/www/index.html' => f("a\n"), '/srv/www/img/logo.png' => f("png\n") } } };
     my $s = clone($base);
     my $o = run( $s, 'srv', 'rsync -avn /srv/www/ /backup/www/' );
-    like( $o, qr{\Asending incremental file list\nimg/logo\.png\nindex\.html\n\n}, 'vor dem Sync: alles' );
+    like( $o, qr{\Asending incremental file list\ncreated directory /backup/www\n\./\nindex\.html\nimg/\nimg/logo\.png\n\n}, 'vor dem Sync: alles, Verzeichnisse mit /, je Verzeichnis erst die Dateien' );
     run( $s, 'srv', 'rsync -a /srv/www/ /backup/www/' );
     my $after = clone($s);
     $o = run( $s, 'srv', 'rsync -avn /srv/www/ /backup/www/' );
@@ -108,7 +109,7 @@ subtest 'rsync -n sieht das Ziel' => sub {
     $s = clone($base);
     run( $s, 'srv', 'rsync -r /srv/www/ /backup/www/' );
     $o = run( $s, 'srv', 'rsync -rvn /srv/www/ /backup/www/' );
-    like( $o, qr{\Asending incremental file list\nimg/logo\.png\nindex\.html\n\n}, 'ohne -t: andere Zeit, alles erneut' );
+    like( $o, qr{\Asending incremental file list\nindex\.html\nimg/logo\.png\n\n}, 'ohne -t: andere Zeit, alles erneut' );
 };
 
 subtest 'diff -r mit Ausschluessen' => sub {
