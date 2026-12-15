@@ -39,6 +39,11 @@ Revision history for Langertha-Holmgang
     longer refuses the report. That side is null and the diff entry names it
     under redacted with kind, sha256 and bytes; base64 anywhere else in a
     report is still refused
+  - Report: every repetition carries "answer", the model's final text (cut
+    to 2000 characters, null when the case ended without one), with or
+    without the transcript; one that holds a data: URL or raw base64 becomes
+    null and is named under the repetition's "redacted" instead of refusing
+    the report. Older reports without the field still read, merge and resume
   - PKI simulator: PEM bodies carry holmgang-sim-<tag>:<id> and derived
     fingerprints and moduli use the seed holmgang-sim:; a case that pins
     the old base64 or derived values must be re-encoded

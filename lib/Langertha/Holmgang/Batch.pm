@@ -506,8 +506,8 @@ sub _record {
   my %keep = %$result;
   $keep{error} = $self->_cut( $keep{error} );
   # what a report never holds stays out of the batch's memory: the end state,
-  # the last text, the transcript
-  delete @keep{qw( state answer transcript )};
+  # the transcript; the last text stays, the report cuts it (k90)
+  delete @keep{qw( state transcript )};
   $run->{results}{ $job->{case}->id }{ $job->{n} } = \%keep;
   $self->_event( $run, type => 'result', case => $job->{case}, repetition => $job->{n}, result => $result );
   $self->_count( $job, \%keep );

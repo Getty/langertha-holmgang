@@ -272,8 +272,11 @@ that ran for real) when a L</sandbox> was used.
 =item * C<transcript> -- the conversation without the system prompt, in the
 engine's wire format, ending with the final assistant text.
 
-=item * C<answer> -- the last text of the model (raw, only to look at), and
-C<state> -- the end state. Neither goes into a report.
+=item * C<answer> -- the last text of the model, raw and never graded,
+C<undef> when the case ended without one (an error, a turn limit). The report
+keeps it cut (L<Langertha::Holmgang::Report/answer_max_length>).
+
+=item * C<state> -- the end state. It never goes into a report.
 
 =back
 

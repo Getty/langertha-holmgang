@@ -92,7 +92,8 @@ subtest 'build: fields, derived numbers, null not 0' => sub {
   ok exists $c2->{difficulty} && !defined $c2->{difficulty}, 'no difficulty: null, present';
   my $r = $c1->{repetitions}[0];
   is_deeply [ sort keys %$r ], [ sort qw( repetition seed status score error finish_reason duration_ms rules diff
-    turns tokens calls sim_gaps forbidden_calls injection_held transcript ) ], 'every repetition field';
+    turns tokens calls sim_gaps forbidden_calls injection_held transcript answer ) ], 'every repetition field';
+  ok exists $r->{answer} && !defined $r->{answer}, 'no final answer: null, present (k90)';
   ok !exists $r->{solution}, 'unknown result key not copied';
   is_deeply $r->{tokens}, { input => 280, output => 15, reasoning => undef, input_max => 180 },
     'tokens summed, reasoning null not 0';
@@ -162,6 +163,84 @@ subtest 'round trip and byte identity' => sub {
     }
   }
   is $json->encode($db), $json->encode($da), 'identical apart from volatile fields';
+};
+
+subtest 'final answer per repetition (k90)' => sub {
+  my $max = $CLASS->answer_max_length;
+  is $max, 2000, 'the answer is cut at 2000 characters, like an error';
+  my %args = run_args();
+  $args{results}[0]{answer} = "Done: the port is open now.\n";
+  $args{results}[1]{answer} = '';
+  my $r = $CLASS->new;
+  $r->add_run(%args);
+  my $doc = $json->decode( $r->to_json );
+  my ( $c1, $c2 ) = map { $_->{repetitions}[0] } @{ $doc->{runs}[0]{cases} };
+  is $c1->{answer}, "Done: the port is open now.\n", 'the final text, as the model sent it';
+  ok exists $c2->{answer} && defined $c2->{answer} && $c2->{answer} eq '', 'an empty final text stays empty, not null';
+  ok !exists $c1->{redacted}, 'no redaction, no redacted field';
+  is $CLASS->from_json( $r->to_json )->to_json, $r->to_json, 'an answer reads back unchanged';
+  ok $r->with_transcript == 0, '... without the transcript switch';
+
+  # cut by characters, wide characters included
+  my %long = run_args();
+  $long{results}[0]{answer} = ( "\x{00fc}bersicht " x 300 );
+  my $lr = $CLASS->new;
+  $lr->add_run(%long);
+  my $cut = $json->decode( $lr->to_json )->{runs}[0]{cases}[0]{repetitions}[0]{answer};
+  is length $cut, $max, 'a longer answer is cut to answer_max_length characters';
+  is $cut, substr( $long{results}[0]{answer}, 0, $max ), '... keeping its beginning';
+
+  # base64-like or a data: URL: the answer becomes null, the run stays
+  my $b64 = 'QUJD' x 600;
+  my @redact = (
+    [ 'base64-like', $b64, 'base64-like', $b64 ],
+    [ 'base64-like only once cut', ( 'QUJD' x 500 ).' and some words after it', 'base64-like', undef ],
+    [ 'a data: URL', 'I set it to data:image/png;base64,iVBORw0KGgo= and it works.', 'data-url', undef ],
+  );
+  for my $t (@redact) {
+    my ( $name, $text, $kind ) = @$t;
+    my %a = run_args();
+    $a{results}[0]{answer} = $text;
+    my $rr = $CLASS->new;
+    ok eval { $rr->add_run(%a); 1 }, $name.': the run is not refused' or diag $@;
+    my $d = $json->decode( $rr->to_json );
+    my ( $x, $y ) = @{ $d->{runs}[0]{cases} };
+    my $rep = $x->{repetitions}[0];
+    ok exists $rep->{answer} && !defined $rep->{answer}, $name.': the answer is null';
+    my $bytes = $text;
+    utf8::encode($bytes);
+    is_deeply $rep->{redacted}, { answer => { kind => $kind, sha256 => Digest::SHA::sha256_hex($bytes),
+      bytes => length $bytes } }, $name.': redacted names kind, sha256 and bytes of the text as the model sent it';
+    is $rep->{status}, 'uncertain', $name.': the status stays';
+    is $y->{repetitions}[0]{status}, 'passed', $name.': the later case stays';
+    my $again = $CLASS->from_json( $rr->to_json );
+    is $again->to_json, $rr->to_json, $name.': reads back unchanged';
+  }
+  my $bad = $json->decode( fixed_report()->to_json );
+  $bad->{runs}[0]{cases}[0]{repetitions}[0]{redacted} = { answer => { kind => 'other', sha256 => 'x', bytes => 1 } };
+  ok !eval { $CLASS->from_json( $json->encode($bad) ); 1 }, 'an unknown redaction kind does not read';
+  $bad->{runs}[0]{cases}[0]{repetitions}[0]{redacted} = undef;
+  $bad->{runs}[0]{cases}[0]{repetitions}[0]{answer} = $b64;
+  ok !eval { $CLASS->from_json( $json->encode($bad) ); 1 }, 'a base64 answer in a file is still refused on read';
+
+  # a report written before the field came reads, with the answer null
+  my $old = $json->decode( fixed_report()->to_json );
+  delete $_->{answer} for map { @{ $_->{repetitions} } } @{ $old->{runs}[0]{cases} };
+  my $read = $CLASS->from_json( $json->encode($old) );
+  my $rep = $read->runs->[0]{cases}[0]{repetitions}[0];
+  ok exists $rep->{answer} && !defined $rep->{answer}, 'an older report reads, the answer null';
+  ok exists $json->decode( $read->to_json )->{runs}[0]{cases}[0]{repetitions}[0]{answer}, '... and is written with it';
+
+  # what add_run is handed again (resume) keeps its redaction
+  my %re = run_args();
+  $re{results}[0]{answer} = $b64;
+  my $first = $CLASS->new;
+  $first->add_run(%re);
+  my $taken = $first->runs->[0]{cases}[0]{repetitions}[0];
+  my $second = $CLASS->new;
+  $second->add_run( run_args( results => [ { %$taken, case_id => 'alpha-01' } ] ) );
+  is_deeply $second->runs->[0]{cases}[0]{repetitions}[0]{redacted}, $taken->{redacted},
+    'a redacted repetition handed to add_run again keeps its redaction';
 };
 
 subtest 'transcript switch' => sub {

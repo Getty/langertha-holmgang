@@ -162,3 +162,17 @@ without a redaction has no `redacted` field. Raw base64 anywhere outside `diff.b
 exception does not weaken the rule that reports hold no image content. This is an additive
 field, so `holmgang_report` stays 1 and older readers see the required `before`/`after` as
 `null` and ignore `redacted`.
+
+**Amendment 2026-12-15 (k90).** Chosen by the worker. `<repetition>` gains `"answer"`: the
+model's last text without a tool call, never graded, cut to 2000 characters
+(`Report::answer_max_length`, the same cut as an error's). It is `null` when the case ended
+without one (`error`, `context_exceeded`, `no_vision`, `turn_limit`); an empty text stays `""`.
+It is kept independent of `transcript` and of its switch. If the cut text holds a `data:` URL
+or is one text looking like raw base64, `answer` becomes `null` and the repetition gains the
+optional field `"redacted": { "answer": { "kind": "base64-like" | "data-url", "sha256",
+"bytes" } }`, with the SHA-256 and byte count of the text's UTF-8 bytes as the model sent it.
+The run and every later result stay. A repetition without a redaction has no `redacted`.
+Reading, `answer` may be absent: reports written before it read it as `null`.
+`Report::merge` takes a `null` answer on one side as the other side's value; two different
+answers still differ. A new field, so `holmgang_report` stays 1. The answer goes into the
+report only; no request carries it.

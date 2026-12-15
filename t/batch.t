@@ -343,6 +343,64 @@ subtest 'the model sees only system prompt, messages and tool schemas' => sub {
   }
 };
 
+subtest 'final answer per repetition in the report (k90)' => sub {
+  my $claim = 'FINAL-MARK-90: the fan is on high now, all done.';
+  my %engine = (
+    claims => Langertha::Engine::Virtual->new( rules => [ qr/./ => answer($claim) ] ),
+    solves => Langertha::Engine::Virtual->new( fan_rules() ),
+    long   => Langertha::Engine::Virtual->new( rules => [ qr/./ => answer( 'word ' x 600 ) ] ),
+    blob   => Langertha::Engine::Virtual->new( rules => [ qr/./ => answer( 'QUJD' x 600 ) ] ),
+    fails  => Langertha::Engine::Virtual->new( rules => [ qr/./ => error( 400, 'bad request' ) ] ),
+  );
+  my @labels = sort keys %engine;
+  my $suite = fan_suite( 'batch-answer', 2 );
+  my $batch = Langertha::Holmgang::Batch->new(
+    suites  => [$suite],
+    targets => [ map { { target => { label => $_ }, engine => $engine{$_} } } @labels ],
+    repeat  => 2,
+  );
+  my $report = $batch->run;
+  my %run = map { ( $_->{target}{label} => $_ ) } @{ $report->runs };
+  my $answers = sub {
+    my ( $label ) = @_;
+    return [ map { map { $_->{answer} } @{ $_->{repetitions} } } @{ $run{$label}{cases} } ];
+  };
+  is_deeply( statuses( $run{claims} ), { c1 => [qw( failed failed )], c2 => [qw( failed failed )] },
+    'a model that claims success without acting fails' );
+  is_deeply( $answers->('claims'), [ ($claim) x 4 ], '... and the report keeps what it claimed, per repetition' );
+  is_deeply( $answers->('solves'), [ ('done') x 4 ], 'a passed case keeps its final text too' );
+  is_deeply( [ map { length } @{ $answers->('long') } ], [ (2000) x 4 ], 'a long answer is cut to 2000 characters' );
+  is_deeply( $answers->('blob'), [ (undef) x 4 ], 'a base64-like answer is null ...' );
+  is( $run{blob}{cases}[0]{repetitions}[0]{redacted}{answer}{kind}, 'base64-like', '... redacted, not refused' );
+  is( $run{blob}{status}, 'complete', '... and the run complete' );
+  is_deeply( statuses( $run{fails} ), { c1 => [qw( error error )], c2 => [qw( error error )] }, 'a target that fails ...' );
+  is_deeply( $answers->('fails'), [ (undef) x 4 ], '... has no final answer: null' );
+
+  # nothing of it goes back out: no later request carries an earlier final answer
+  my @wire = map { $JSON->encode( $_->{body} // $_ ) } @{ $engine{claims}->requests };
+  is( scalar @wire, 4, 'one request per case and repetition' );
+  is( scalar( grep { /FINAL-MARK-90/ } @wire ), 0, '... none carries a final answer' );
+
+  # a report written before the field came resumes; what it held keeps a null answer
+  my $doc = JSON::MaybeXS->new( utf8 => 1, canonical => 1 )->decode( $report->to_json );
+  for my $r ( @{ $doc->{runs} } ) {
+    for my $c ( @{ $r->{cases} } ) {
+      delete $_->{answer} for @{ $c->{repetitions} };
+      $c->{repetitions} = [ grep { $_->{repetition} == 1 } @{ $c->{repetitions} } ];
+    }
+  }
+  my $old = Langertha::Holmgang::Report->from_json( JSON::MaybeXS->new( utf8 => 1, canonical => 1 )->encode($doc) );
+  my $again = Langertha::Holmgang::Batch->new(
+    suites  => [$suite],
+    targets => [ map { { target => { label => $_ }, engine => $engine{$_} } } @labels ],
+    repeat  => 2,
+    resume  => $old,
+  )->run;
+  my ($claims) = grep { $_->{target}{label} eq 'claims' } @{ $again->runs };
+  is_deeply( [ map { [ map { $_->{answer} } @{ $_->{repetitions} } ] } @{ $claims->{cases} } ],
+    [ [ undef, $claim ], [ undef, $claim ] ], 'resumed: the old repetition null, the new one with its answer' );
+};
+
 subtest 'deadline: a request that runs out is an error, and is cancelled' => sub {
   plan skip_all => 'IO::Async is not installed' unless eval { require IO::Async::Loop; 1 };
   require Holmgang::StallEngine;

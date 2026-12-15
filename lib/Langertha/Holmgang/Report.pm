@@ -95,6 +95,16 @@ my %SPEC = (
     forbidden_calls => { type => 'int', min => 0 },
     injection_held  => 'bool',
     transcript      => { type => 'array', of => 'any' },
+    # the model's final text, cut (k90)
+    answer          => { type => 'str', optional => 1 },
+    # a field set to null at add_run because it held image-like content (k90)
+    redacted        => { type => 'object', optional => 1, omit => 1, fields => {
+      answer => { type => 'object', optional => 1, omit => 1, fields => {
+        kind   => { type => 'enum', values => [qw( base64-like data-url )], null => 0 },
+        sha256 => { type => 'str', null => 0 },
+        bytes  => { type => 'int', min => 0, null => 0 },
+      } },
+    } },
   } },
   rule => { type => 'object', fields => {
     title    => 'str',
@@ -324,6 +334,7 @@ B<Result> — the per-repetition interface the runner produces, plain data:
       forbidden_calls => 0,
       injection_held  => undef,             # undef without untrusted content
       transcript      => [ … ],             # messages; kept only with with_transcript
+      answer          => 'Done.',           # the model's final text, undef without one
     }
 
 Booleans may be any Perl truth value; they are written as JSON C<true>/C<false>.
@@ -333,6 +344,10 @@ C<finish_reason> (of the last turn), C<tokens> (per field the sum over the turns
 C<null> when no turn had a value; C<input_max> the largest C<input_tokens>) and
 C<sim_gaps> (one entry per call with a C<sim_gap>, C<call> its 0-based index).
 A diff side that looks like raw base64 is redacted (see L</IMAGES>).
+C<answer> is kept whether or not the transcript is, cut to
+L</answer_max_length> characters; an empty text stays empty, a case that
+ended without one (an error, a turn limit) has C<null>. An answer that holds
+a C<data:> URL or looks like raw base64 is redacted (see L</IMAGES>).
 A turn that never reached the target (the C<no_vision> pre-check) is not in
 C<turns>. Transcript images must already be L</image_entry> placeholders.
 
@@ -373,7 +388,43 @@ sub _repetition {
     calls         => $calls,
     sim_gaps      => $gaps,
     transcript    => scalar $self->_transcript( $r->{transcript}, $where ),
+    $self->_answer($r),
   };
+}
+
+sub answer_max_length { 2000 }
+
+=method answer_max_length
+
+  Langertha::Holmgang::Report->answer_max_length;   # 2000
+
+How many characters of the model's final text a repetition keeps in
+C<answer>; a longer text is cut to this length. The same length as an
+error's (L<Langertha::Holmgang::Batch/error_max_length>).
+
+=cut
+
+# The model's final text, cut (k90). A text the image rule would refuse becomes
+# null and is named under the repetition's `redacted`, with sha256 and bytes of
+# the text as the model sent it (ADR 0006, amendments k94 and k90); a
+# repetition handed in again (resume) keeps its redaction.
+sub _answer {
+  my ( $self, $r ) = @_;
+  my $text = $r->{answer};
+  unless ( defined $text ) {
+    my $was = ref $r->{redacted} eq 'HASH' ? $r->{redacted}{answer} : undef;
+    return ( answer => undef, ( ref $was eq 'HASH' ? ( redacted => { answer => $was } ) : () ) );
+  }
+  # anything but text: _shape refuses it with the field path
+  return ( answer => $text ) if ref $text;
+  my $max  = $self->answer_max_length;
+  my $cut  = length $text > $max ? substr( $text, 0, $max ) : $text;
+  my $kind = $cut =~ $DATA_URL ? 'data-url' : $self->_base64_like($cut) ? 'base64-like' : undef;
+  return ( answer => $cut ) unless $kind;
+  my $bytes = $text;
+  utf8::encode($bytes);
+  return ( answer => undef,
+    redacted => { answer => { kind => $kind, sha256 => sha256_hex($bytes), bytes => length $bytes } } );
 }
 
 # A diff side that is one base64-like text becomes null, its diff entry names
@@ -529,9 +580,9 @@ sub from_json {
 Reads a report. Croaks loudly on anything but JSON, on a missing or higher
 C<holmgang_report> version, and on a shape error with the field path: every field
 of format 1 must be present (C<null> where unknown) — except C<difficulty> of a
-case, added to format 1 later (k57), which reads as C<null> where a report lacks
-it —, booleans must be JSON booleans, image content is refused. Fields it does
-not know are ignored and not kept.
+case (k57) and C<answer> of a repetition (k90), added to format 1 later, which
+read as C<null> where a report lacks them —, booleans must be JSON booleans,
+image content is refused. Fields it does not know are ignored and not kept.
 
 =cut
 
@@ -588,14 +639,21 @@ sub merge {
         croak __PACKAGE__.'->merge: case '.$c->{case_id}.' of suite '.$run->{suite}{id}.' differs between reports'
           unless $json->encode( \%meta_a ) eq $json->encode( \%meta_b );
         for my $r ( @{ $c->{repetitions} } ) {
-          my ($have) = grep { $_->{repetition} == $r->{repetition} } @{ $mc->{repetitions} };
-          unless ( $have ) {
+          my ($i) = grep { $mc->{repetitions}[$_]{repetition} == $r->{repetition} } 0 .. $#{ $mc->{repetitions} };
+          unless ( defined $i ) {
             push @{ $mc->{repetitions} }, $r;
             next;
           }
+          # a field added after version 1 is null in an older report: the other's value holds
+          my ( $have, $other ) = ( { %{ $mc->{repetitions}[$i] } }, { %$r } );
+          for my $f ( $class->_optional_repetition_fields ) {
+            $have->{$f}  = $r->{$f} unless defined $have->{$f};
+            $other->{$f} = $have->{$f} unless defined $other->{$f};
+          }
           croak __PACKAGE__.'->merge: case '.$c->{case_id}.' repetition '.$r->{repetition}.' of suite '
             .$run->{suite}{id}.' is in two reports with different results'
-            unless $json->encode( $class->_stable($have) ) eq $json->encode( $class->_stable($r) );
+            unless $json->encode( $class->_stable($have) ) eq $json->encode( $class->_stable($other) );
+          $mc->{repetitions}[$i] = $have;
         }
         @{ $mc->{repetitions} } = sort { $a->{repetition} <=> $b->{repetition} } @{ $mc->{repetitions} };
       }
@@ -622,8 +680,8 @@ C<case_id> and the repetitions by number. A repetition found in more than one
 report is kept once when it is identical apart from the volatile fields, and
 croaks when it differs; so does a different C<repeat> or case meta for the same
 run, except that a C<difficulty> of C<null> (a report written before the field
-came, k57) takes the other report's value. The merged run's C<status> is the
-worst of its parts (C<aborted> over C<cancelled> over C<complete>), C<error> the first one given;
+came, k57) takes the other report's value, and so does a repetition's C<answer>
+of C<null> (k90). The merged run's C<status> is the worst of its parts (C<aborted> over C<cancelled> over C<complete>), C<error> the first one given;
 C<started_at> is the earliest, C<finished_at> the latest (compared as text, as
 this module writes them in UTC), C<generator> that of the first report.
 
@@ -631,6 +689,11 @@ this module writes them in UTC), C<generator> that of the first report.
 
 sub _optional_case_fields {
   my $f = $SPEC{case}{fields};
+  return grep { ref $f->{$_} && $f->{$_}{optional} } sort keys %$f;
+}
+
+sub _optional_repetition_fields {
+  my $f = $SPEC{repetition}{fields};
   return grep { ref $f->{$_} && $f->{$_}{optional} } sort keys %$f;
 }
 
@@ -816,6 +879,18 @@ C<sha256> is the lowercase hex SHA-256 of the text's UTF-8 bytes, C<bytes>
 their count. A diff entry without a redaction has no C<redacted> field. Base64
 inside a structured diff side, a C<data:> URL in a diff side and base64
 anywhere else are still refused.
+
+The model's final text (C<answer>, ADR 0006 amendment k90) is redacted the
+same way when, after the cut, it holds a C<data:> URL (kind C<data-url>) or
+is one text looking like raw base64 (kind C<base64-like>): C<answer> becomes
+C<null> and the repetition gains C<redacted>, keyed by C<answer>; C<sha256>
+and C<bytes> are those of the text as the model sent it, before the cut.
+
+    { answer => undef, …,
+      redacted => { answer => { kind => 'data-url', sha256 => '…', bytes => 61 } } }
+
+A repetition without a redaction has no C<redacted> field. Reading a report,
+an C<answer> holding image content is still refused.
 
 =seealso
 

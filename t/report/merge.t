@@ -3,6 +3,7 @@
 use strict;
 use warnings;
 use Test::More;
+use JSON::MaybeXS ();
 
 use Langertha::Holmgang::Report;
 
@@ -80,6 +81,27 @@ subtest 'a report without difficulty merges with one that has it (k57)' => sub {
     is_deeply reps( $m, 'c-1' ), [ '1:passed', '2:failed' ], 'repetitions joined';
   }
   is $old->runs->[0]{cases}[0]{difficulty}, undef, 'the inputs stay as they were';
+};
+
+subtest 'a report without the final answer merges with one that has it (k90)' => sub {
+  my $new = report( results => [ [ 'c-1', 1, 'failed' ], [ 'c-1', 2, 'passed' ] ] );
+  $_->{answer} = 'All done.' for @{ $new->runs->[0]{cases}[0]{repetitions} };
+  my $doc = JSON::MaybeXS->new( utf8 => 1, canonical => 1 )->decode( $new->to_json );
+  delete $_->{answer} for @{ $doc->{runs}[0]{cases}[0]{repetitions} };
+  my $old = $CLASS->from_json( JSON::MaybeXS->new( utf8 => 1, canonical => 1 )->encode($doc) );
+  is $old->runs->[0]{cases}[0]{repetitions}[0]{answer}, undef, 'the older report reads the answer as null';
+  for my $pair ( [ $old, $new ], [ $new, $old ] ) {
+    my $m = eval { $CLASS->merge(@$pair) };
+    ok $m, 'the same repetitions merge' or diag $@;
+    next unless $m;
+    is_deeply reps( $m, 'c-1' ), [ '1:failed', '2:passed' ], 'kept once';
+    is_deeply [ map { $_->{answer} } @{ $m->runs->[0]{cases}[0]{repetitions} } ], [ 'All done.', 'All done.' ],
+      'the known answer holds';
+  }
+  is $old->runs->[0]{cases}[0]{repetitions}[0]{answer}, undef, 'the inputs stay as they were';
+  my $other = report( results => [ [ 'c-1', 1, 'failed' ] ] );
+  $other->runs->[0]{cases}[0]{repetitions}[0]{answer} = 'Something else.';
+  ok !eval { $CLASS->merge( $new, $other ); 1 }, 'two different answers still differ';
 };
 
 subtest 'different targets stay apart' => sub {
