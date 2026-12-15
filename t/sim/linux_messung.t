@@ -451,7 +451,7 @@ subtest 'TCP-Probe: nc, /dev/tcp, wget, curl zwischen Geraeten' => sub {
     like( scalar sh( q{bash -c 'echo > /dev/tcp/10.0.0.4/80'}, 'a' ), qr/\Abash: connect: Connection refused\nbash: \/dev\/tcp\/10\.0\.0\.4\/80: Connection refused\z/, '/dev/tcp: refused' );
     is( scalar sh( q{timeout 2 bash -c "echo > /dev/tcp/10.0.0.4/80" 2>/dev/null && echo offen}, 'a' ), '', '2>/dev/null hinter timeout bash -c' );
     ok( ( sh( q{bash -c 'echo > /dev/tcp/127.0.0.1/8080'}, 'b' ) )[1], '/dev/tcp lokal: lauscht auf 127.0.0.1' );
-    like( scalar sh( 'wget -O- http://10.0.0.3:5432/', 'a' ), qr/Connecting to 10\.0\.0\.3 \(10\.0\.0\.3:5432\)\.\.\. failed: Connection timed out\.\z/, 'wget: timed out' );
+    like( scalar sh( 'wget -O- http://10.0.0.3:5432/', 'a' ), qr/Connecting to 10\.0\.0\.3:5432\.\.\. failed: Connection timed out\.\z/, 'wget: timed out' );
     like( scalar sh( 'wget -O- http://10.0.0.4/', 'a' ), qr/failed: Connection refused\.\z/, 'wget: refused' );
     is( scalar sh( 'wget -q -O- http://10.0.0.4/', 'a' ), '', 'wget -q: still' );
     is( scalar sh( 'curl -sS http://10.0.0.4:81/', 'a' ), q{curl: (7) Failed to connect to 10.0.0.4 port 81 after 0 ms: Couldn't connect to server}, 'curl: refused' );

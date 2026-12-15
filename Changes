@@ -135,8 +135,15 @@ Revision history for Langertha-Holmgang
     exactly when its files are the export's bytes
   - diff -u and kubectl diff: hunk ranges like GNU diff (no ",1", an empty
     side as N,0)
+  - Linux simulator: wget asks the same sources as curl (applications under
+    http:, containers, the nginx model, another device once connected) and
+    prints like GNU Wget 1.21.3, with exit codes 4/5/8, certificate
+    messages, redirects and -O handling; curl to another device answers
+    from that device's description; /dev/tcp and nc -z know application
+    ports and daemons without TCP listeners; Prometheus
+    /api/v1/alertmanagers from the running configuration
 
-0.002     2026-11-19 18:21:03Z
+0.002    2026-11-19 18:21:03Z
   - cpanfile declares the core modules the code loads but did not list:
     Archive::Tar, File::Temp, JSON::PP, Text::ParseWords
   - Scenarios: a case may carry scenario (an id of [a-z0-9-]); cases with

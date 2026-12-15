@@ -52,7 +52,7 @@ sub sh { return $sims->run_command( world(), 'app1', $_[0] ) }
   is( $o, 'nc: connect to 10.40.0.7 port 22 (tcp) failed: No route to host', 'nc ebenso' );
   ok( !$ok && !defined $gap, '… gescheitert, ohne Luecke' );
   ( $o, $ok, $gap ) = sh('wget -O- http://10.40.0.7/');
-  like( $o, qr{Connecting to 10\.40\.0\.7 \(10\.40\.0\.7:80\)\.\.\. failed: No route to host\.\z}, 'wget ebenso' );
+  like( $o, qr{Connecting to 10\.40\.0\.7:80\.\.\. failed: No route to host\.\z}, 'wget ebenso' );
   ok( !$ok && !defined $gap, '… gescheitert, ohne Luecke' );
   ( $o, $ok, $gap ) = sh('ping -c 2 10.40.0.7');
   like( $o, qr{\APING 10\.40\.0\.7 .*\nFrom 10\.40\.0\.71 icmp_seq=1 Destination Host Unreachable\nFrom 10\.40\.0\.71 icmp_seq=2 Destination Host Unreachable\n\n--- 10\.40\.0\.7 ping statistics ---\n2 packets transmitted, 0 received, \+2 errors, 100% packet loss}s, 'ping: Destination Host Unreachable' );

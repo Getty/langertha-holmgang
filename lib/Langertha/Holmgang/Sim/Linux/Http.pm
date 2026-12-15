@@ -58,7 +58,8 @@ C<echo: true> answers with method, path and headers as JSON.
 =back
 
 A port nobody listens on refuses like a real host (curl: "(7)
-Failed to connect"). Whether a certificate is valid is checked by the client
+Failed to connect"). C<wget> (L<Langertha::Holmgang::Sim::Linux>) asks through
+C<request> as well, with C<insecure> set, and checks the certificate itself as wget does. Whether a certificate is valid is checked by the client
 (L<Langertha::Holmgang::Sim::Linux::Pki/client_verify>).
 
 B<Probes> (C<probes> of a device) are requests recomputed after every

@@ -272,7 +272,9 @@ sub service_check {
 The HTTP interface of Prometheus (9090) and Alertmanager (9093) on the
 device, from the running configuration: C</-/healthy>, C</-/ready>,
 C</api/v1/status/config>, C</api/v1/status/flags> (from the running start
-options), C</api/v1/rules>, C</api/v1/alerts> (empty: no rule fires), C<POST /-/reload> (only with
+options), C</api/v1/rules>, C</api/v1/alerts> (empty: no rule fires), C</api/v1/alertmanagers>
+(the C<static_configs> under C<alerting.alertmanagers>, URL from C<scheme>,
+C<path_prefix> and C<api_version>; another discovery or relabelling is a gap), C<POST /-/reload> (only with
 C<--web.enable-lifecycle>, otherwise 403), C</api/v1/targets> and C</api/v1/query>
 (below), Alertmanager C</api/v2/status>, C</api/v2/receivers>, C</api/v2/silences>,
 C</api/v2/alerts> (receivers by the running route, C<suppressed> under an active
@@ -333,6 +335,10 @@ sub http {
         return ( $js->( { yaml => $run_cfg->{$main} // '' } ), 200 ) if $path eq '/api/v1/status/config';
         return ( $js->( _prom_flags($run_cfg) ), 200 ) if $path eq '/api/v1/status/flags';
         return ( $js->( { alerts => [] } ), 200 ) if $path eq '/api/v1/alerts';    # Regeln stehen auf inactive
+        if ( $path eq '/api/v1/alertmanagers' ) {
+            my $am = _prom_alertmanagers( $run_cfg->{$main} // '' ) or return;
+            return ( $js->($am), 200 );
+        }
         if ( $path eq '/api/v1/rules' ) {
             my @groups;
             for my $f ( sort grep { $_ ne $main && !m{\A/etc/default/} } keys %$run_cfg ) {
@@ -438,6 +444,32 @@ sub _prom_targets {
         }
     }
     return \@t;
+}
+
+# Alertmanager der laufenden Konfiguration wie /api/v1/alertmanagers: nur static_configs, die URL
+# aus scheme, Ziel, path_prefix und api_version. undef bei anderer Discovery, relabel oder einem
+# Ziel, dessen Form nicht sicher ist.
+sub _prom_alertmanagers {
+    my ($text) = @_;
+    my ($d) = _yaml($text);
+    return unless ref $d eq 'HASH';
+    my @a;
+    for my $am ( @{ ( ref $d->{alerting} eq 'HASH' ? $d->{alerting}{alertmanagers} : undef ) || [] } ) {
+        return unless ref $am eq 'HASH';
+        return if grep { /_sd_configs\z|relabel_configs\z/ } keys %$am;
+        my $scheme = $am->{scheme} // 'http';
+        my $api = $am->{api_version} // 'v2';
+        return unless $scheme =~ /\Ahttps?\z/ && $api =~ /\Av[12]\z/;
+        ( my $prefix = join '/', '', grep {length} split m{/+}, $am->{path_prefix} // '' ) =~ s{\A/\z}{};
+        for my $s ( @{ $am->{static_configs} || [] } ) {
+            return unless ref $s eq 'HASH';
+            for my $t ( @{ $s->{targets} || [] } ) {
+                return unless defined $t && $t =~ /\A(?:\[[^\]\s]+\]|[^\s:\/]+):\d+\z/;
+                push @a, { url => "$scheme://$t$prefix/api/$api/alerts" };
+            }
+        }
+    }
+    return { activeAlertmanagers => \@a, droppedAlertmanagers => [] };
 }
 
 # Eine Sofortabfrage: nur ein Selektor NAME{matcher,…} mit optionalem Vergleich gegen eine Zahl.

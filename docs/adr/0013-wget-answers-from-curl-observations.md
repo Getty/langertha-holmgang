@@ -47,3 +47,14 @@ suites answer `curl` this way and not `wget`.
 ## Not decided
 
 - Deriving listeners (`ss -tlnp`, a bare connection probe) from the observations of a case.
+
+**Amendment 2026-12-15 (k111).** Chosen by the worker, not by the maintainer. Beside the
+observations, the simulator's own `wget` now asks the same sources as its `curl`: applications
+under `http:`, containers, the nginx model, and another device once `_tcp_probe` finds the
+port open (ADR 0012). An application under `http:` listens while its service runs, and the
+service it names counts as having a declared port. So the wrong "Connection refused" of the
+Consequences above no longer comes for a service that has an `http:` entry; it can still come
+for a service with neither `listen` nor an `http:` entry only where no running service with
+unknown ports could hold the port — otherwise the probe is a gap. Its output follows GNU Wget
+1.21.3 (exit 4 network, 5 certificate, 8 server error), without the length, progress and speed
+lines. The observation path of this ADR is unchanged and still answers first.
