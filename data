@@ -1,0 +1,16 @@
+---
+class: standard
+created: 2026-12-15T08:15:59Z
+id: 143
+priority: low
+status: backlog
+tags:
+- simulator
+- bug
+title: 'Linux simulator: curl exit 7 on refused, wget retries on 5xx, Forgejo wget
+  usage and -O file, Debian default listen addresses, prometheus-alertmanager name,
+  /etc/hosts 127.0.1.1'
+updated: 2026-12-15T08:15:59Z
+---
+
+Leftovers from k134: curl in the Http path exits 1 instead of 7 on a refused connection; wget --spider on a 5xx lacks the real retry "(try: 2)"; Forgejo-path wget with a URL without scheme gives only "wget: missing URL" without the usage lines, and prints saved without writing the file or an empty -O FILE; %SVC_PORT differs from Debian defaults (postgres on all addresses vs localhost, gunicorn on all vs 127.0.0.1:8000), the Debian unit name prometheus-alertmanager is no key (ports unknown, a gap); services without a verified ss view stay out of ss (postgres, gunicorn, named, unbound, postfix, dovecot, apache2, grafana); _tcp_probe maps a host name to 127.0.0.1 even when /etc/hosts gives 127.0.1.1; unverified whether wget -q -S prints headers. Code: Sim/Linux.pm, Sim/Linux/Http.pm.
