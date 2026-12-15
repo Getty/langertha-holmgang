@@ -1,0 +1,33 @@
+---
+class: standard
+completed: 2026-12-15T08:56:32Z
+created: 2026-12-15T05:47:29Z
+id: 136
+priority: low
+started: 2026-12-15T08:16:21Z
+status: done
+tags:
+- simulator
+- bug
+title: 'Alertmanager simulator: amtool duration units and error wording, config routes
+  without flags, silence query -q order, expired silence end'
+updated: 2026-12-15T08:56:32Z
+---
+
+Leftovers from k121, checked against amtool 0.28.1: silence add -d 5x answers time: invalid duration (real: unknown unit "x" in duration "5x"; amtool also takes d, w, y); an end in the past answers silence cannot end in the past (real: [POST /silences][400] postSilencesBadRequest  Failed to create silence: end time can't be in the past); expire of an unknown id answers silence ID not found (real: amtool: error: [DELETE /silence/{silenceID}][404] deleteSilenceNotFound with a trailing blank); config routes without --config.file and URL reads the running config (real: You have to specify one of --config.file or --alertmanager.url flags.), with a URL it does not check the connection; silence query -q prints in creation order (real: API order); start equal to end is refused (amtool only refuses start after end; the server answer is unverified); config show with a trailing slash on the URL stays a gap while Alertmanager is stopped (real message same as without the slash); an expired silence shows its original end (real: the expiry time). Code: Sim/Linux/Monitoring.pm.
+
+2026-12-15 08:18 Start in worktree k136-amtool (base f7447f9): probing amtool/Alertmanager 0.28.1 offline in a one-shot container for every point of the card.
+
+2026-12-15 08:22 Probed amtool/Alertmanager 0.28.1 offline (one --rm container, --network none). Real: --duration is prometheus model.ParseDuration (y w d h m s ms, biggest first; errors: unknown unit "x" in duration "5x" / not a valid duration string / empty duration string / duration out of range; 0 -> silence duration must be greater than 0). Server checks start<end first (start time must be before end time), then end in the past. expire: 404 deleteSilenceNotFound (trailing blank) for a well-formed unknown id, 422 'deleteSilence (status 422): {}' for a non-UUID (google/uuid forms: dashed, 32 hex, {..}, urn:uuid:), ids in order; expire sets end=now (pending: start=end=now), re-expire succeeds without change. -q order = API: active by end asc, pending by start asc, expired by end desc; table stays by end. config routes: no file+no URL -> You have to specify one of --config.file or --alertmanager.url flags.; with URL it GETs /api/v2/status (refused message like config show); trailing slash same message. Red tests in t/sim/amtool_server_answers.t.
+
+2026-12-15 08:27 Fix in Sim/Linux/Monitoring.pm only (Linux.pm untouched): _godur replaced by _prom_duration (model.ParseDuration with its errors, 0 refused, <1s a gap since request latency decides); amtool refuses only start>end, server checks start<end then end in the past with the real 400 text; expire per ID in order with 422 (no UUID, uuid.Parse forms) and 404 (trailing blank), sets end=now (pending also start), expired unchanged; -q in API order; config routes takes the URL (_am_url) and connects via _am_connect, no file+no URL = real 'You have to specify' error; config show uses _am_connect too (trailing slash no longer a gap). POD updated. New t/sim/amtool_server_answers.t (316 tests); prove -lr t/sim/ green (82 files, 3135 tests; denken_vectors skipped: needs HOLMGANG_DENKEN_VECTORS). No existing test assertion changed.
+
+2026-12-15 08:28 Also found (not fixed, outside the card): GET /api/v2/silences via wget/curl (http() in Monitoring.pm) lists silences in creation order, real Alertmanager sorts them like amtool -q (active by end, pending by start, expired latest end first); its updatedAt is the start, real it is the last change (e.g. the expiry time). Ties in the sim's second-resolution clock go by creation order (real sort.Slice is unstable there).
+
+2026-12-15 08:28 fertig zur Prüfung: worktree k136-amtool, files lib/Langertha/Holmgang/Sim/Linux/Monitoring.pm and new t/sim/amtool_server_answers.t; final rerun of the six amtool/monitoring test files on the final module green (1092 tests, 0 not ok). Not committed.
+
+2026-12-15 08:41 Committed as 02882b8 on branch k136-amtool, rebased onto main (81f5215). Not on main yet.
+
+2026-12-15 08:56 Landed on main as 02882b8.
+
+Landed on main as 02882b8
