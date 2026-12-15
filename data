@@ -1,0 +1,24 @@
+---
+claimed_at: 2026-12-15T02:03:49Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T02:03:49Z
+created: 2026-12-09T17:28:11Z
+id: 102
+priority: medium
+started: 2026-12-15T00:44:05Z
+status: done
+tags:
+- simulator
+title: 'PostgreSQL simulator: pg_stat_replication with an attached standby, WAL views,
+  * and / in expressions'
+updated: 2026-12-15T02:03:49Z
+---
+
+Any query on pg_stat_replication is a gap as soon as a replication slot is active, including count(*). A real server shows one row per walsender: pid, usename, application_name, client_addr, state (streaming), sent_lsn/write_lsn/flush_lsn/replay_lsn, the lags and sync_state. pg_stat_wal_receiver, pg_stat_archiver and pg_ls_waldir() are gaps as well; pg_ls_waldir() lists name, size (16 MB per segment) and modification. The expression parser knows only +, - and ||, so pg_wal_lsn_diff(...)/1024/1024 or x * 2 end as a gap; on a column that does not exist, the real server reports "column ... does not exist" first. pg_wal_lsn_diff ignores its arguments and returns the slot's retained bytes, so pg_wal_lsn_diff('0/3000000','0/1000000') gives 0 instead of 33554432 (wrong answer, not a gap). Code: Sim/Linux/Postgres.pm _view (die "gap" with an active slot), _tokens/_p_arith (no / and *), _fn (pg_wal_lsn_diff). Test idea: a cluster with one active physical slot; assert one streaming row from pg_stat_replication, the LSN difference of two literals, and / and * with correct integer division.
+
+2026-12-15 01:08 Red: t/sim/pg_replication_views.t written (pg_stat_replication row per active slot, pg_wal_lsn_diff on literals, * / %, column error before gap, pg_stat_wal_receiver, pg_stat_archiver, pg_ls_waldir incl. permission). prove -l: 3/3 subtests fail (pg_wal_lsn_diff literal = 0, pg_stat_replication gap). Values verified against postgres:15 primary+standby in throwaway containers.
+
+2026-12-15 01:41 Gruen: pg_stat_replication liefert je aktivem Slot einen walsender (pid=active_pid, state streaming, flush_lsn=Slot, sync_priority 0/async ohne synchronous_standby_names, weitere Werte aus slots.<name>.walsender; fehlende Spalte -> sim_gap; ohne pg_read_all_stats/pg_monitor nur pid/usesysid/usename/application_name). pg_current_wal_lsn = weiteste von Slots gehaltene Position (mind. 0/9A000000), restart_lsn = aktuelle Position minus retained (explizit bleibt explizit, ungueltiger Slot NULL) -> pg_wal_lsn_diff rechnet mit den Argumenten ('0/3000000','0/1000000' = 33554432). * / % im Parser (Ganzzahldivision), unbekannte Spalte zuerst column does not exist. pg_stat_wal_receiver (Primaer: 0 Zeilen), pg_stat_archiver (Zustand archiver oder archive_mode off: Zaehler 0, Rest NULL; stats_reset Luecke), pg_ls_waldir() (16-MB-Segmente aus der wal-Datei, Superuser oder pg_monitor, sonst permission denied for function; name/modification Luecke). Bestehende Behauptung in postgres.t (pg_stat_replication mit aktivem Slot = Luecke) ersetzt durch count 1, keine Luecke. Rot gegen Original: pg_replication_views.t 22 not ok / 5 ok, danach 0 not ok. Sichtbare Aenderung: restart_lsn ohne Angabe im Zustand ist nicht mehr fest 0/3000000.
+
+2026-12-15 02:03 Commit 86ae54a auf main (ff); Vollsuite grün 120/3836
