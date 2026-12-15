@@ -1,0 +1,19 @@
+---
+block_reason: 'Messentscheidung: Methode des gepaarten Vergleichs (Bootstrap vs. Wilson/McNemar)
+  und Ausgabeformat — Aggregate-Tabelle wäre unstrittig'
+blocked: true
+class: standard
+created: 2026-12-03T07:23:53Z
+id: 97
+priority: medium
+status: backlog
+tags:
+- wish
+title: 'Evaluation: paired comparison of two targets with interval and flipped cases;
+  duration and tokens aggregated'
+updated: 2026-12-15T01:29:50Z
+---
+
+The comparison today is a rate table. Wish: for two rows, the paired difference over common cases with a bootstrap or Wilson-based interval, the list of cases that flipped, and a note when the gap is within noise. Also aggregate duration, tokens, calls and turns (median, p95, per passed case) which the report already records.
+
+2026-12-15 01:29 Einordnung (Hauptsitzung, 2026-12-15): Neue Ausgabe der Auswertung (gepaarte Differenz mit Intervall, Liste gekippter Fälle, Aggregate für Dauer/Tokens/Calls/Turns) ändert das öffentliche Format von 'holmgang report' — Methode (Bootstrap vs. Wilson/McNemar) ist eine Messentscheidung. Empfehlung (meine): gepaart über gemeinsame Fälle mit exaktem McNemar-Test für 'innerhalb des Rauschens' und Wilson-Intervall der Differenz (deterministisch, ohne Zufall — passt zum Anspruch der Reproduzierbarkeit); Aggregate (Median, p95, je bestandenem Fall) als eigene Tabelle, rein additiv und unstrittig, könnten vorab gebaut werden.
