@@ -1,0 +1,30 @@
+---
+claimed_at: 2026-12-15T06:18:34Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T06:18:34Z
+created: 2026-12-15T04:30:21Z
+id: 131
+priority: low
+started: 2026-12-15T05:14:00Z
+status: done
+tags:
+- simulator
+- bug
+title: 'Kubernetes and Helm simulators: NotFound uses the singular resource name for
+  some kinds, helm ignores the context namespace, -o yaml writes '''' where kubectl
+  writes ""'
+updated: 2026-12-15T06:18:34Z
+---
+
+Bugs noted while fixing k127 (follow-up), checked against kubectl v1.30.4: (1) NotFound for ingresses, RBAC objects and cert-manager kinds names the singular (ingress.networking.k8s.io "x" not found); the API names the plural resource (ingresses.networking.k8s.io "x" not found). (2) Sim/Linux/Helm.pm reads only default_namespace, not the namespace of the current context that kubectl now uses. (3) -o yaml writes an empty string as '' where kubectl writes ""; fixed only for a List's metadata.resourceVersion. Code: Sim/Linux/Kubernetes.pm, Sim/Linux/Helm.pm. Test idea: get ingress nope prints ingresses.networking.k8s.io "nope" not found; helm list after config use-context to a context with a namespace lists that namespace.
+
+2026-12-15 05:24 Worktree k131-kube from main 73e3a5c. Red tests in t/sim/kube_api_text.t (NotFound plural+group for get/describe/delete/patch/label/annotate over all kinds, helm namespace from current context incl. helm env, -o yaml empty strings as "" in object/List/list items/diff). Fix: Kubernetes.pm _api_res (plural+group from GROUP/API_PLURAL) at every API NotFound; current_namespace public, Helm.pm uses it; _yaml passes empty strings as a plain placeholder through YAML::XS and writes "". New test green. Evidence: kubectl v1.30.4 create configmap --dry-run=client -o yaml writes a: ""; helm 3.15.4 env reads HELM_NAMESPACE from the current context, -n wins.
+
+2026-12-15 05:29 Evidence from a throwaway k3s v1.30.4 API server (docker --rm --network none, own label, gone afterwards): get/describe/delete/patch/label/annotate of a missing ingress, ingressclass, role(binding), clusterrole(binding), sa, netpol, deploy, pvc, sc, rs, certificate, clusterissuer, order all answer 'Error from server (NotFound): <plural>.<group> "nope" not found' (core: plural only); two names give two lines; get cm -o yaml writes a: "" and b: "2". Test extended with two names.
+
+2026-12-15 05:32 Fertig zur Pruefung. Worktree .claude/worktrees/k131-kube (branch k131-kube), uncommitted: Sim/Linux/Kubernetes.pm, Sim/Linux/Helm.pm, new t/sim/kube_api_text.t (untracked, stage by name). PERL5LIB=<core lib> prove -lr t/sim/: Files=71, Tests=2417, PASS (denken_vectors.t skips itself without HOLMGANG_DENKEN_VECTORS). No existing test claim changed. Also found (not fixed, out of scope): delete success line drops the group (sim 'deployment "x" deleted', kubectl likely 'deployment.apps "x" deleted', not checked); go-yaml double-quotes type-ambiguous strings ("2", "true", checked) where YAML::XS writes '2'; helm ignores --kube-context (real: namespace of that context, HELM_KUBECONTEXT set, checked); helm get/show values still dump '' via Helm::_dump (not checked).
+
+2026-12-15 06:18 Landed in fe6ef94 on main. Full suite green on b656220 (137 files, 4722 tests, PASS; skipped only env-gated acceptance_dsl, sandbox_docker, denken_vectors). Remaining findings on k135.
+
+Landed in fe6ef94 on main. Full suite green on b656220 (137 files, 4722 tests, PASS; skipped only env-gated acceptance_dsl, sandbox_docker, denken_vectors). Remaining findings on k135.
