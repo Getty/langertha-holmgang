@@ -1,0 +1,32 @@
+---
+claimed_at: 2026-12-15T06:18:12Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T06:18:12Z
+created: 2026-12-15T02:11:08Z
+id: 121
+priority: low
+started: 2026-12-15T05:26:45Z
+status: done
+tags:
+- simulator
+title: 'Alertmanager simulator: amtool query table layout, connection errors, check-config
+  template count'
+updated: 2026-12-15T06:18:12Z
+---
+
+Leftovers after the amtool rework (follow-up of k107), each checked against amtool 0.28.1: (1) alert query and silence query tables differ from the real layout: real alert query has a State column, real silence query quotes matchers, both size their columns to the content. Changing existing output needs a call whether cases already depend on the current table. (2) alert query needs no URL and does not check that Alertmanager runs; the real tool fails. (3) the silence connection error lacks the "amtool: error:" prefix and the address. (4) the --start parse error is shorter than the real one. (5) check-config always counts 0 templates. (6) config routes show ARG is a gap instead of "unexpected ARG". Code: Sim/Linux/Monitoring.pm. Test idea: per point the captured real output against the simulator output.
+
+2026-12-15 05:28 Start: worktree k121-amtool on 00a6328; collecting real amtool 0.28.1 output from a throwaway container (prom/alertmanager:v0.28.1, --network none)
+
+2026-12-15 05:35 Real amtool 0.28.1 captured (throwaway container, no network): (1) alert query = tabwriter, padding 2, every column incl. the last padded (trailing spaces), columns Alertname/Starts At/Summary/State (active|suppressed), rows sorted by StartsAt; silence query columns ID/Matchers/Ends At/Created By/Comment, matchers as name="value" (escaped), rows sorted by EndsAt, widths in runes. (2) alert query: URL is required (PreAction, before anything else), stopped AM -> amtool: error: Get "URL/api/v2/alerts?active=..&filter=..&inhibited=..&silenced=..&unprocessed=..": dial tcp [::1]:9093 (127.0.0.1:9093 for 127.0.0.1, port 80 without port). (3) silence: same prefix/address; Get /api/v2/silences[?filter=..], Post /api/v2/silences, Delete /api/v2/silence/ID (path-escaped); all client checks of silence add (matchers, start, end/duration, start>end, comment) come before the connection. (4) Go time.Parse errors: cannot parse "REST" as "ELEM", '...: month|day|hour|minute out of range', 'extra text: "x"'; single-digit hour and ,frac accepted; empty --start/--end = not given. (5) check-config prints ' - N templates' = number of entries of templates, then '  SUCCESS' (or FAILED) after parsing the globs; non-matching glob is fine. (6) config routes [show] ARG -> amtool: error: unexpected ARG, ahead of --version/--help.
+
+2026-12-15 05:46 Implemented in Sim/Linux/Monitoring.pm (worktree k121-amtool): _am_table (tabwriter form), alert query with URL check + _am_connect (Get/Post/Delete with the real query string, [::1]/127.0.0.1 address, other host/https/path = gap), silence add checks in amtool's order before connecting, _go_rfc3339 (Go time.Parse errors, replaces _rfc3339), check-config counts templates + '  SUCCESS' via a conservative Go-template check (anything it cannot vouch for = gap; every form it accepts was checked SUCCESS in the real tool), config routes [show] ARG = unexpected ARG. POD updated (alerts.summary/since documented, they were used already). New test t/sim/amtool_real_output.t; changed claims in amtool_commands.t (quoted matchers, Summary column index), amtool_global_option_form.t (State column, quoted matcher), monitoring.t (quoted regex matcher). prove -lr t/sim/ green (72 files, 2706 tests).
+
+2026-12-15 05:46 Also found (not changed, outside the six points, all checked against amtool 0.28.1): (a) silence add -d 5x: real 'amtool: error: unknown unit "x" in duration "5x"' (Prometheus duration, also d/w/y), sim 'time: invalid duration'; (b) end in the past: real 'amtool: error: [POST /silences][400] postSilencesBadRequest  Failed to create silence: end time can't be in the past', sim 'silence cannot end in the past'; (c) expire of an unknown ID: real 'amtool: error: [DELETE /silence/{silenceID}][404] deleteSilenceNotFound ' (trailing space), sim 'silence ID not found'; (d) config routes [show] without --config.file and without URL: real 'amtool: error: You have to specify one of --config.file or --alertmanager.url flags.', sim reads the running config; with a URL it does not check the connection; (e) silence query -q prints in API order (active by end, then pending), sim in creation order; (f) start == end is rejected by the sim, amtool only rejects start after end (server answer for equal not checked); (g) config show on a stopped Alertmanager with a trailing slash in the URL is still a gap, the real message equals the one without slash; (h) an expired silence shows its expiry time as Ends At in amtool, the original end in the sim. Behaviour change to lint: silence add/query/expire against https://localhost or a non-local host is now a gap (before: https worked, other hosts a made-up refusal).
+
+2026-12-15 05:46 fertig zur Prüfung: worktree .claude/worktrees/k121-amtool (branch k121-amtool on 00a6328), uncommitted; PERL5LIB=<core>/lib prove -lr t/sim/ green. No full suite run.
+
+2026-12-15 06:17 Landed in 9faf60e on main. Full suite green on b656220 (137 files, 4722 tests, PASS; skipped only env-gated acceptance_dsl, sandbox_docker, denken_vectors). Remaining findings on k136.
+
+Landed in 9faf60e on main. Full suite green on b656220 (137 files, 4722 tests, PASS; skipped only env-gated acceptance_dsl, sandbox_docker, denken_vectors). Remaining findings on k136.
