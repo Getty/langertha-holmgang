@@ -1,0 +1,44 @@
+---
+claimed_at: 2026-12-15T00:25:07Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T00:25:07Z
+created: 2026-11-26T11:25:03Z
+id: 82
+priority: medium
+started: 2026-12-12T20:46:21Z
+status: done
+tags:
+- simulator
+title: 'Simulator-Lücken aus cai-bench k11 (Labor 2026-11-26): pg_replication_slots-Spalten,
+  RouterOS lease stats, amtool, awk-Blöcke'
+updated: 2026-12-15T00:25:07Z
+---
+
+Aus cai-bench k11 (Läufe gegen brain/crag über den Labor-Eingang): Rundengrenzen in netzwerk/09, postgres-betrieb/03 und /07, dns-mail/10, monitoring-alerting/02 kommen von Lücken der Simulation, nicht vom Modell: (1) pg_replication_slots fehlen Spalten, (2) RouterOS 'ip dhcp-server lease' Statistik, (3) amtool fehlt, (4) awk-Blöcke werden nicht ausgewertet. Je Lücke allgemein schließen (nicht fallbezogen), mit Test; Belege in ~/cai-bench runs/2026-11-26-labor/.
+
+2026-12-12 23:15 Astra-Optimierung: noch nicht reviewbereit. Hoch: pauschales Newline->Semikolon im awk-Block bricht bestehende Fortsetzungen nach else, Komma und &&. Mittel: RouterOS stats muss am tokenisierten/aufgelösten Statement statt an der Rohzeile hängen; amtool muss die globale URL-Option vor allen vorhandenen Dispatch-Zweigen normalisieren. RouterOS-Ausgabesemantik vor Festschreiben unabhängig belegen. PostgreSQL-Implementierung klein und generisch; später Tests für belegte/partielle/physische Slot-Metadaten stärken.
+
+2026-12-12 23:36 Produktionsfix nach Astra-Plan: awk behandelt LF/CRLF erst nach Lexing und erhält Fortsetzungen; RouterOS erkennt lease print stats nach Parser/Pfad-/Command-Auflösung inklusive Ketten und führt Folgebefehle aus; amtool normalisiert nur die bekannte globale URL-Option vor allen Dispatch-Zweigen; PostgreSQL-View liefert fehlende bekannte Slot-Spalten als SQL-NULL. Vier gezielte Dateien, 19 Tests und Modulsyntax grün. RouterOS-Zählersemantik nicht erweitert: Primärdoku belegt nur bound-Status, nicht active-leases/total-leases; Real-System-Beleg bleibt offen.
+
+2026-12-12 23:46 Test-Writer fand drei gezielt rote amtool-Fälle: --alertmanager.url ohne Wert und ein unbekanntes Flag werden bei alert query als Erfolg verschluckt; config routes show akzeptiert die wertlose URL-Option ebenfalls. Erwartung: modellierter Fehler, keine Zustandsänderung. Produktion in Monitoring.pm wird nachgezogen, danach Green-Beleg.
+
+2026-12-12 23:54 amtool-Produktionsrest behoben: globale URL-Option wird zentral nur mit gültigem Wert normalisiert; fehlender Wert und unbekannte Optionen erreichen den bestehenden Fehlerpfad. Neuer Test war 3/56 rot und ist 56/56 grün; gültige Silence-Änderung bleibt, Fehler ändern keinen State.
+
+2026-12-12 23:59 Finale Regressionstests: vier neue t/sim-Dateien, gezielt zusammen 102 Tests grün, diff-check sauber. Gegen Ausgangsstand rot: awk 6/9, RouterOS 13/28, PostgreSQL 6/9; amtool vor Fix 3/56. Keine Vollsuite. Kandidat geht in vollständigen engen Review.
+
+2026-12-13 00:06 Sol-Review blockiert: amtool akzeptiert bei silence weiterhin unbekannte lange Flags und leere --alertmanager.url=; check-config nutzt noch die unnormalisierte Argumentliste. RouterOS active-leases/total-leases bleibt ohne Primär-/Real-System-Beleg eine möglicherweise falsche Erfolgssimulation und blockiert ebenfalls. Vor neuem Fix erst Laborbeleg holen.
+
+2026-12-13 00:19 RouterOS-Real-System-Semantik wird außerhalb dieser Sitzung vom bereits offenen Homelab-Agenten geklärt; hier keine weitere Infrastrukturabfrage. Unabhängig offen: amtool muss leere bekannte URL-Werte und unbekannte lange Flags deterministisch ablehnen; check-config muss die normalisierte Argumentliste nutzen.
+
+2026-12-14 23:58 RouterOS lease stats herausgenommen: RouterOS.pm wieder identisch mit main, t/sim/routeros_dhcp_lease_statistics.t entfernt (schrieb nur die unbelegte Stats-Semantik und eine geänderte Gap-Kettenlogik fest). Geprüft: '/ip dhcp-server lease print stats' (absolut, relativ, Slash-Pfad, Kette mit Folgebefehl) antwortet wieder wie main: ok, leere Ausgabe, sim_gap mit der ganzen Zeile; die Abkürzung 'pr st' bleibt wie auf main ein Parserfehler. Folgekarte für den Real-System-Beleg legt die Hauptsitzung an.
+
+2026-12-15 00:02 amtool: echtes amtool 0.28.1 im Wegwerf-Container (ohne Netz) befragt. Belege: Flags gehören zum Unterbefehl, fremde/unbekannte lange Flags -> "amtool: error: unknown long flag '--x'" (auch silence query --comment, silence expire --expired, silence add --quiet); Wert-Flag ohne Wert -> "amtool: error: expected argument for flag '--x'" (nicht 'required flag ... not provided'); LEERE --alertmanager.url= ist KEIN Fehler: amtool fällt auf http://localhost:9093 zurück (silence/alert/config routes); check-config akzeptiert alle globalen Flags inkl. getrenntem Wert (--timeout 5s) und leerer URL. Rote Tests in t/sim/amtool_global_option_form.t ergänzt: 31/139 rot gegen den Stand vor dem Fix. Abweichung vom Auftrag: leere URL wird nach Realbeleg als Standard-URL modelliert, nicht als Fehler.
+
+2026-12-15 00:05 amtool-Fix: ein Parser für die Befehlszeile mit den echten Flag-Tabellen (global + je silence add/query/expire, alert query, check-config). Unbekanntes/fremdes langes Flag -> echte 'unknown long flag'-Meldung ohne Zustandsänderung, Wert-Flag ohne Wert -> 'expected argument for flag', leere URL = http://localhost:9093 (Realbeleg), echte aber nicht ausgewertete Flags (--output, --within, --silenced …) -> sim_gap, check-config nutzt die normalisierte Argumentliste. Test 139/139 grün (vorher 31 rot); 32 bestehende Befehlsformen antworten identisch zu main (Vergleichslauf gegen main-Worktree). POD ergänzt.
+
+2026-12-15 00:09 Gezielter Lauf prove -lr t/sim/ (Core-Checkout vorn im PERL5LIB, local::lib dahinter): 57 Dateien, 1947 Tests, PASS; denken_vectors.t übersprungen (HOLMGANG_DENKEN_VECTORS nicht gesetzt). awk- und PostgreSQL-Teil unverändert grün. Auch gefunden (nicht behoben, Bestand auf main): (a) echtes check-config schreibt "Checking 'f'  SUCCESS" in einer Zeile, die Simulation in zwei; (b) alert query und silence query ignorieren Matcher-Argumente und Kurzflags wie -s und liefern ungefilterte Listen; (c) silence add legt bei manchen Fehlern (z. B. fehlender Kommentar) services.<am>.silences = [] an, eine Zustandsänderung bei Fehlschlag; (d) silence import/update, alert add, config routes prüfen ihre Flags nicht gegen echte Tabellen und bleiben Gap, auch bei unbekanntem Flag (echt: unknown long flag).
+
+2026-12-15 00:10 Hauptsitzung: Abweichung vom letzten Review übernommen — eine leere --alertmanager.url= wird nicht abgelehnt, weil das echte amtool 0.28.1 dann die Standard-URL nimmt (im Container belegt); Ablehnung wäre eine erfundene Antwort. Unbekannte und fremde lange Flags und fehlende Werte scheitern mit der echten Meldung, check-config nutzt die normalisierte Liste. RouterOS-Lease-Statistik herausgenommen und nach k118 (geblockt, Beleg nötig) verschoben. Restbefunde amtool an k107.
+
+2026-12-15 00:25 Commit 3f348c2 auf main
