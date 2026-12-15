@@ -144,7 +144,13 @@ Revision history for Langertha-Holmgang
     --raw); a name together with -l or --field-selector is kubectl's error;
     config use-context|use switches the current context of the same
     cluster, and the namespace of the current context wins over
-    default_namespace
+    default_namespace; NotFound names the plural resource with its group
+    for every kind (ingresses.networking.k8s.io "x" not found, also RBAC
+    and cert-manager) on get, describe, delete, patch, label and annotate;
+    -o yaml writes an empty string as "" like kubectl, in objects, Lists
+    and kubectl diff
+  - Helm simulator: without -n helm works in the current context's
+    namespace, like kubectl; helm env shows it
   - The case DSL stores booleans (JSON::PP::true, ...) as the Perl booleans
     format 2 loads for true/false: a DSL suite and its YAML twin now have the
     same structure, and `equals => JSON::PP::true` loads (it was refused as a

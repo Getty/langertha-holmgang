@@ -101,7 +101,10 @@ several C<kind/name> arguments or C<-A> make a C<List> with C<items>, which
 C<-o json|yaml>, C<-o jsonpath=…>, C<-o custom-columns=…> and C<-o
 go-template=…> print; a single name prints the object itself, a kind without
 a name a C<List> even for one object; the C<List> carries C<metadata:
-{resourceVersion: ""}> like the one kubectl builds. C<-o name> prints
+{resourceVersion: ""}> like the one kubectl builds; C<-o yaml> writes an
+empty string as C<""> like kubectl. A missing object is the API server's
+NotFound with the plural resource and its group (C<ingresses.networking.k8s.io
+"x" not found>; core kinds without a group). C<-o name> prints
 C<kind.group/name> per object (core kinds without a group). A table over several
 kinds, names or C<kind/name> arguments has one block per kind (consecutive), each
 with its own header and aligned, a blank line between them; names carry the kind
@@ -205,7 +208,8 @@ our %KIND = (
 );
 
 # Arten, die im Zustand in API-Form stehen (ohne apiVersion, kind, Name,
-# Namespace und Status): [ apiVersion, kind, ohne Namespace, Name fuer Meldungen ]
+# Namespace und Status): [ apiVersion, kind, ohne Namespace, Name fuer
+# Erfolgsmeldungen (Singular; NotFound nennt den Plural, _api_res) ]
 our %GEN = (
     ingresses           => [ 'networking.k8s.io/v1', 'Ingress', 0, 'ingress.networking.k8s.io' ],
     ingressclasses      => [ 'networking.k8s.io/v1', 'IngressClass', 1, 'ingressclass.networking.k8s.io' ],
@@ -344,7 +348,7 @@ sub _labels_text { my ($l) = @_; return join( ',', map {"$_=$l->{$_}"} sort keys
 sub kubectl {
     my ( $dev, $av, $ctx, $stdin ) = @_;
     my $k = $dev->{kubernetes} or return ( 'error: no configuration has been provided, try setting KUBERNETES_MASTER environment variable', 0 );
-    my %o = ( ns => _cur_ns($k) );
+    my %o = ( ns => current_namespace($k) );
     my @a;
     my @in = @$av;
     while (@in) {
@@ -436,11 +440,20 @@ sub kubectl {
 }
 
 # wirksamer Namespace: der des aktuellen Kontexts, sonst default_namespace
-sub _cur_ns {
+sub current_namespace {
     my ($k) = @_;
     my $c = ( $k->{contexts} || {} )->{ $k->{context} // 'default' } || {};
     return $c->{namespace} // $k->{default_namespace} // 'default';
 }
+
+=func current_namespace
+
+  my $ns = current_namespace( $dev->{kubernetes} );
+
+The namespace C<kubectl> and C<helm> use without C<-n>: the current context's
+C<namespace>, else C<default_namespace>, else C<default>.
+
+=cut
 
 sub _ns_list { my ( $k, $o ) = @_; return $o->{all} ? sort keys %{ $k->{namespaces} || {} } : ( $o->{ns} ) }
 
@@ -581,7 +594,7 @@ sub _v_get {
             if ( $DERIVED{$kind} && $o->{out} && $o->{out} =~ /\A(yaml|json)/ ) {
                 my $objs = _derived_objs( $k, $kind, $ns );
                 my @n = grep { ( !defined $name || $_ eq $name ) && _fs_ok( $o, 'metadata.name' => $_, 'metadata.namespace' => $ns ) } sort keys %$objs;
-                return ( qq{Error from server (NotFound): $SINGULAR{$kind} "$name" not found}, 0 ) if defined $name && !@n;
+                return ( q{Error from server (NotFound): } . _api_res($kind) . qq{ "$name" not found}, 0 ) if defined $name && !@n;
                 my $data = @n == 1 && defined $name ? $objs->{ $n[0] } : _list( @{$objs}{@n} );
                 return ( $1 eq 'json' ? $OUT_JSON->encode($data) =~ s/\s+\z//r : _yaml($data), 1 );
             }
@@ -598,7 +611,7 @@ sub _v_get {
             }
             push @rows, map { [ ( $multi ? $ns : () ), @$_ ] } @r;
         }
-        return ( qq{Error from server (NotFound): $SINGULAR{$kind} "$name" not found}, 0 ) if defined $name && !@rows;
+        return ( q{Error from server (NotFound): } . _api_res($kind) . qq{ "$name" not found}, 0 ) if defined $name && !@rows;
         return ( $multi || $cluster ? 'No resources found' : "No resources found in $o->{ns} namespace.", 1 ) unless @rows;
         my ($head) = $DERIVED{$kind} ? _derived_rows( $k, $kind, $o->{ns} ) : @{ ( _gen_rows( $k, $kind, $o->{ns}, { %$o, out => $o->{out} && $o->{out} eq 'wide' ? 'wide' : undef }, undef ) )[0] || [ [] ] };
         return ( _table( $o, [ ( $multi ? 'NAMESPACE' : () ), @$head ], @rows ), 1 );
@@ -877,12 +890,22 @@ sub _structured {
 # resourceVersion aus meta.ListAccessor, bei dieser List leer
 sub _list { my (@items) = @_; return { apiVersion => 'v1', kind => 'List', items => \@items, metadata => { resourceVersion => '' } } }
 
-# -o yaml; die leere resourceVersion der List wie go-yaml in "" (YAML::XS: '')
+# -o yaml; leere Texte wie go-yaml als "" (YAML::XS: ''): sie gehen als ein
+# Platzhalter durch Dump, den YAML::XS ohne Anfuehrungszeichen schreibt und der
+# als Schluessel vorn sortiert wie der leere
+my $EMPTY = '-holmgang-empty-b6e1';
+
 sub _yaml {
     my ($data) = @_;
-    my $y = do { local $YAML::XS::Boolean = q{JSON::PP}; YAML::XS::Dump($data) } =~ s/\A---\n//r =~ s/\s+\z//r;
-    $y =~ s/^(metadata:\n  resourceVersion: )''$/$1""/m if ( $data->{kind} // '' ) eq 'List';
-    return $y;
+    my $y = do { local $YAML::XS::Boolean = q{JSON::PP}; YAML::XS::Dump( _mark_empty($data) ) } =~ s/\A---\n//r =~ s/\s+\z//r;
+    return $y =~ s/\Q$EMPTY\E/""/gr;
+}
+
+sub _mark_empty {
+    my ($d) = @_;
+    return { map { ( $_ eq '' ? $EMPTY : $_ ) => _mark_empty( $d->{$_} ) } keys %$d } if ref $d eq 'HASH';
+    return [ map { _mark_empty($_) } @$d ] if ref $d eq 'ARRAY';
+    return defined $d && !ref $d && $d eq '' ? $EMPTY : $d;
 }
 
 # Objekt des Zustands -> Form der API (fuer -o yaml|json); vereinfacht
@@ -1168,7 +1191,7 @@ sub _v_delete {
         }
         return ( qq{Error from server (MethodNotAllowed): the server does not allow this method on the requested resource}, 0 ) if $DERIVED{$kind};
         my $t = _target( $k, $o, $kind );
-        delete $t->{$n} or return ( qq{Error from server (NotFound): } . ( $SINGULAR{$kind} =~ s/\..*//r ) . qq{s "$n" not found}, 0 );
+        delete $t->{$n} or return ( q{Error from server (NotFound): } . _api_res($kind) . qq{ "$n" not found}, 0 );
         push @out, ( $SINGULAR{$kind} =~ s/\..*//r ) . qq{ "$n" deleted};
     }
     return ( join( "\n", @out ), 1 );
@@ -1311,7 +1334,7 @@ sub _v_patch {
     my $p = eval { JSON::MaybeXS->new->decode( $o->{patch} // '' ) } // eval { YAML::XS::Load( $o->{patch} // '' ) };
     return ( 'error: unable to parse "' . ( $o->{patch} // '' ) . '": yaml: did not find expected node content', 0 ) unless ref $p;
     my $t = _target( $k, $o, $kind );
-    my $old = $t->{$name} or return ( qq{Error from server (NotFound): } . ( $SINGULAR{$kind} =~ s/\..*//r ) . qq{s "$name" not found}, 0 );
+    my $old = $t->{$name} or return ( q{Error from server (NotFound): } . _api_res($kind) . qq{ "$name" not found}, 0 );
     my $api = _api_obj( $kind, $name, $old, $o->{ns} );
     my $type = $o->{type} // 'strategic';
     my $new = eval {
@@ -1345,7 +1368,7 @@ sub _meta_edit {
     my @kv = @$a[ ( $a->[0] =~ m{/} ? 1 : 2 ) .. $#$a ];
     return ( "error: at least one $what update is required", 0 ) unless @kv;
     my $t = _target( $k, $o, $kind );
-    my $x = $t->{ $name // '' } or return ( qq{Error from server (NotFound): $GEN{$kind}[3] "} . ( $name // '' ) . '" not found', 0 );
+    my $x = $t->{ $name // '' } or return ( q{Error from server (NotFound): } . _api_res($kind) . q{ "} . ( $name // '' ) . '" not found', 0 );
     my $m = $x->{metadata}{$what} ||= {};
     for my $e (@kv) {
         if ( $e =~ /\A([^=]+)-\z/ ) { delete $m->{$1}; next }
@@ -2162,6 +2185,15 @@ our %GROUP = (
 );
 my %API_PLURAL = ( pvcs => 'persistentvolumeclaims' );
 
+# Ressource in den Meldungen des API-Servers (NotFound): Plural mit Gruppe wie
+# ingresses.networking.k8s.io, core-Arten ohne Gruppe
+sub _api_res {
+    my ($kind) = @_;
+    my $plural = $API_PLURAL{$kind} // $kind;
+    my $group = $GROUP{$plural} // '';
+    return length $group ? "$plural.$group" : $plural;
+}
+
 # Ressource aus der Kommandozeile (pods, deploy, pods/log, deployments.apps) -> ( plural, gruppe ) oder ()
 sub _resource {
     my ($r) = @_;
@@ -2727,7 +2759,7 @@ sub _gen_rows {
     $objs = { %{ _builtin_roles() }, %$objs } if $kind eq 'clusterroles';
     $objs = { default => {}, %$objs } if $kind eq 'serviceaccounts' && $k->{namespaces}{$ns};
     my @n = grep { ( !defined $name || $_ eq $name ) && _fs_ok( $o, 'metadata.name' => $_, 'metadata.namespace' => $GEN{$kind}[2] ? '' : $ns ) } sort keys %$objs;
-    return ( undef, qq{Error from server (NotFound): $GEN{$kind}[3] "$name" not found} ) if defined $name && !@n;
+    return ( undef, q{Error from server (NotFound): } . _api_res($kind) . qq{ "$name" not found} ) if defined $name && !@n;
     return ( { map { $_ => { %{ $objs->{$_} }, ( _gen_status( $k, $kind, $ns, $_, $objs->{$_} ) ? ( _status => _gen_status( $k, $kind, $ns, $_, $objs->{$_} ) ) : () ) } } @n } ) if $o->{out} && $o->{out} =~ /\A(?:yaml|json)/;
     my $wide = ( $o->{out} // '' ) eq 'wide';
     my @rows;
@@ -2834,12 +2866,12 @@ sub _describe_gen {
                 'Spec:', "  Dns Name:  $c->{domain}", "  Type:      $c->{type}", 'Status:', "  Presented:   " . ( $c->{state} eq 'errored' ? 'false' : 'true' ), "  Processing:  " . ( $c->{state} eq 'valid' ? 'false' : 'true' ),
                 "  Reason:      $c->{reason}", "  State:       $c->{state}", 'Events:  <none>' ), 1 );
         }
-        return ( qq{Error from server (NotFound): $SINGULAR{$kind} "} . ( $name // '' ) . '" not found', 0 );
+        return ( q{Error from server (NotFound): } . _api_res($kind) . q{ "} . ( $name // '' ) . '" not found', 0 );
     }
     my $objs = $kind eq 'certificates' ? _certs( $k, $ns ) : _gen_objs( $k, $kind, $ns );
     $objs = { %{ _builtin_roles() }, %$objs } if $kind eq 'clusterroles';
     $objs = { default => {}, %$objs } if $kind eq 'serviceaccounts';
-    my $x = $objs->{ $name // '' } or return ( qq{Error from server (NotFound): $GEN{$kind}[3] "} . ( $name // '' ) . '" not found', 0 );
+    my $x = $objs->{ $name // '' } or return ( q{Error from server (NotFound): } . _api_res($kind) . q{ "} . ( $name // '' ) . '" not found', 0 );
     my $s = $x->{spec} || {};
     my $m = $x->{metadata} || {};
     my $kv = sub { my ($h) = @_; my @k = sort keys %{ $h || {} }; @k ? join( "\n              ", map {"$_: $h->{$_}"} @k ) : '<none>' };

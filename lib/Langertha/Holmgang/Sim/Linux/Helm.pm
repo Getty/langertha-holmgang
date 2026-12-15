@@ -54,6 +54,10 @@ C<.Release.Name>, C<.Release.Namespace>, C<.Chart.Version>,
 C<.Chart.AppVersion>, plus C<| default EXPRESSION|"text">. A hash with
 C<_if: path> in a list counts only when the value is true.
 
+Without C<-n> helm works in the namespace kubectl uses: the current context's
+C<namespace>, else C<default_namespace> (C<current_namespace> of
+L<Langertha::Holmgang::Sim::Linux::Kubernetes>); C<helm env> shows it.
+
 B<Values like Helm 3>: C<upgrade> without C<--reuse-values> puts only the newly
 passed values (C<-f>, C<--set>) on top of the chart's defaults — the old ones
 are dropped; without new values the old ones stay. C<--reuse-values> puts the
@@ -394,7 +398,7 @@ sub helm {
     my ( $dev, $av, $ctx ) = @_;
     my $k = $dev->{kubernetes} or return ( 'Error: Kubernetes cluster unreachable: Get "http://localhost:8080/version": dial tcp [::1]:8080: connect: connection refused', 0 );
     Langertha::Holmgang::Sim::Linux::_part(q{Kubernetes});    # helm drives the cluster part
-    my %o = ( ns => $k->{default_namespace} // 'default', f => [], set => [] );
+    my %o = ( ns => Langertha::Holmgang::Sim::Linux::Kubernetes::current_namespace($k), f => [], set => [] );
     my @a;
     my @in = @$av;
     my %val = map { $_ => 1 } qw( version revision max timeout description output o );
@@ -435,8 +439,9 @@ sub helm {
 }
 
 sub _h_env {
+    my ( $k, $a, $o ) = @_;
     return ( join( "\n", 'HELM_BIN="helm"', 'HELM_CACHE_HOME="/root/.cache/helm"', 'HELM_CONFIG_HOME="/root/.config/helm"', 'HELM_DATA_HOME="/root/.local/share/helm"',
-        'HELM_DRIVER="secret"', 'HELM_KUBECONTEXT=""', 'HELM_MAX_HISTORY="10"', 'HELM_NAMESPACE="default"', 'HELM_REGISTRY_CONFIG="/root/.config/helm/registry/config.json"',
+        'HELM_DRIVER="secret"', 'HELM_KUBECONTEXT=""', 'HELM_MAX_HISTORY="10"', 'HELM_NAMESPACE="' . $o->{ns} . '"', 'HELM_REGISTRY_CONFIG="/root/.config/helm/registry/config.json"',
         'HELM_REPOSITORY_CACHE="/root/.cache/helm/repository"', 'HELM_REPOSITORY_CONFIG="/root/.config/helm/repositories.yaml"' ), 1 );
 }
 
