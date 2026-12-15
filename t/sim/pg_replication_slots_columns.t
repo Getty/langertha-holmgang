@@ -76,7 +76,8 @@ my $initial = {
 
     ok( !$ok, 'eine unbekannte Slot-Spalte ist ein SQL-Fehler' );
     is( $gap, undef, 'eine unbekannte Slot-Spalte wird nicht als Simulationslücke ausgegeben' );
-    is( $out, 'ERROR:  column "unknown_slot_column" does not exist', 'die unbekannte Slot-Spalte hat die konkrete SQL-Fehlermeldung' );
+    is( $out, qq{ERROR:  column "unknown_slot_column" does not exist\nLINE 1: select slot_name, unknown_slot_column from pg_replication_sl...\n                          ^},
+        'die unbekannte Slot-Spalte hat die konkrete SQL-Fehlermeldung, mit LINE-Zeile wie PostgreSQL 15' );
 }
 
 done_testing;

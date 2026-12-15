@@ -192,7 +192,20 @@ Revision history for Langertha-Holmgang
     common scalar functions, GROUP BY/HAVING/DISTINCT/OFFSET, * and % with
     integer division, casts including numeric(p,s); errors carry LINE, caret
     and HINT; an unknown function answers with its argument types, an
-    unmodelled built-in is a simulation gap instead of "does not exist"
+    unmodelled built-in is a simulation gap instead of "does not exist".
+    SET ROLE, RESET ROLE and SET SESSION AUTHORIZATION change current_user
+    and the permission checks until the end of the psql call, as do SET and
+    RESET of a parameter; SHOW answers role, session_authorization and
+    is_superuser. psql -f FILE (relative to the working directory) and SQL
+    on stdin (heredoc, pipe, redirection) run statement by statement and go
+    on after an error, which carries the prefix psql:FILE:LINE:; -v
+    ON_ERROR_STOP=1 aborts. pg_hba_file_rules has address and netmask apart,
+    options and error. Timestamp differences carry days as in PostgreSQL 15,
+    reltuples is float4, SELECT * follows the catalog's column order, OID
+    columns are numbers where known, pg_stat_activity shows other roles'
+    sessions as <insufficient privilege>, pg_database_size comes from the
+    state; an unknown table qualifier is 'missing FROM-clause entry' and
+    'column ... does not exist' carries its LINE
   - PostgreSQL simulator: pg_stat_replication shows one walsender per active
     slot, pg_wal_lsn_diff computes from its arguments, pg_stat_wal_receiver,
     pg_stat_archiver and pg_ls_waldir() answer; restart_lsn follows the

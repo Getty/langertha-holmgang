@@ -89,10 +89,10 @@ subtest 'pg_wal_lsn_diff und Rechenzeichen' => sub {
         "old_b|40960.000000000000\nstandby_a|64.0000000000000000", 'zurückgehaltenes WAL je Slot über LSNs' );
     is( scalar pq('select 7 * 2, 7 / 2, -7 / 2, 7 % 3, 2 + 3 * 4, (2 + 3) * 4, 8 / 2 / 2'), '14|3|-3|1|14|20|2', '* / % mit Vorrang, Ganzzahldivision' );
     ( $o, $ok, $gap ) = pq('select nosuch * 2 from pg_replication_slots');
-    is( $o, 'ERROR:  column "nosuch" does not exist', 'unbekannte Spalte: zuerst der Spaltenfehler' );
+    is( $o, qq{ERROR:  column "nosuch" does not exist\nLINE 1: select nosuch * 2 from pg_replication_slots\n               ^}, 'unbekannte Spalte: zuerst der Spaltenfehler, mit LINE-Zeile' );
     ok( !$ok && !defined $gap, '… keine Lücke' );
     ( $o, $ok, $gap ) = pq('select nosuch from pg_stat_wal_receiver');
-    is( $o, 'ERROR:  column "nosuch" does not exist', '… auch ohne Zeilen' );
+    is( $o, qq{ERROR:  column "nosuch" does not exist\nLINE 1: select nosuch from pg_stat_wal_receiver\n               ^}, '… auch ohne Zeilen' );
 };
 
 subtest 'pg_stat_wal_receiver, pg_stat_archiver, pg_ls_waldir()' => sub {

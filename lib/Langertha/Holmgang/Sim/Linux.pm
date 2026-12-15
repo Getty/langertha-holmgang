@@ -2335,11 +2335,12 @@ sub _sshd {
 }
 
 sub _psql {
-    my ( $dev, $av, $ctx ) = @_;
+    my ( $dev, $av, $ctx, $stdin ) = @_;
     my $pg = _pg();
     no strict 'refs';
     local @{"${pg}::GAPS"};
-    my ( $o, $ok ) = $pg->can('psql')->( $dev, $av, $ctx, $AS_USER // 'root' );
+    # psql -f DATEI liest relativ zum Arbeitsverzeichnis, ohne -c/-f das SQL auf stdin
+    my ( $o, $ok ) = $pg->can('psql')->( $dev, $av, { %{ $ctx || {} }, stdin => $stdin, cwd => $CWD_DIR // '/root' }, $AS_USER // 'root' );
     push @GAPS, @{"${pg}::GAPS"};
     return ( $o, $ok );
 }

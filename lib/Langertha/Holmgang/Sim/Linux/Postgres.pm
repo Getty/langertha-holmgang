@@ -38,11 +38,11 @@ C<services> (name in C<postgres.service>).
     wal_base:  1G                                      # what remains without slots
     settings:  { max_connections: 100, fsync: "on", … }  # running values
     hba_loaded: [ "local all postgres peer", … ]       # loaded lines
-    roles:     { postgres: { superuser: true, login: true }, app: { login: true, password: true } }
+    roles:     { postgres: { superuser: true, login: true }, app: { login: true, password: true, oid: 16390 } }
     members:   { app_rw: [ alice ] }
-    databases: { appdb: { owner: app_owner } }
-    schemas:   { appdb.app: { owner: app_owner } }
-    tables:    { appdb.app.orders: { owner: app_owner, n_live_tup: 1200, n_dead_tup: 0, size: 80M, reloptions: [] } }
+    databases: { appdb: { owner: app_owner, size: 7653kB, oid: 16384 } }   # size: pg_database_size
+    schemas:   { appdb.app: { owner: app_owner, oid: 16385 } }
+    tables:    { appdb.app.orders: { owner: app_owner, n_live_tup: 1200, n_dead_tup: 0, size: 80M, reloptions: [], oid: 16386 } }
     grants:    { "table:appdb.app.orders": { report: [SELECT] }, "schema:appdb.app": {…}, "database:appdb": {…} }
     default_acl: [ { role: app_owner, schema: app, db: appdb, on: tables, grantee: report, privs: [SELECT] } ]
     slots:     { replica_a: { type: physical, active: true, active_pid: 3121, retained: 64M,
@@ -56,8 +56,11 @@ C<services> (name in C<postgres.service>).
                    state: idle, host: app1, service: api } ]     # count: this many identical connections from pid on
     archiver:  { archived_count: 12, last_archived_wal: …, last_archived_time: …, failed_count: 0, … }   # pg_stat_archiver
 
-B<Commands>: C<psql> (C<-U>, C<-d>, C<-h>, C<-p>, C<-c> repeatable, C<-t>,
-C<-A>, C<-x>, C<-X>, C<-q>, C<-l>; user from C<sudo -u>/C<su>), within it SQL
+B<Commands>: C<psql> (C<-U>, C<-d>, C<-h>, C<-p>, C<-c> and C<-f FILE> repeatable, in order, C<-t>,
+C<-A>, C<-x>, C<-X>, C<-q>, C<-l>, C<-v ON_ERROR_STOP=1>; without C<-c>/C<-f> the SQL on stdin
+(heredoc, pipe, C<< < file >>); user from C<sudo -u>/C<su>; a file comes from C<files> of the
+device, relative to the working directory; C<-f> and stdin run statement by statement and go on after an
+error, which C<-f> prefixes with C<psql:FILE:LINE:>), within it SQL
 and C<\du>, C<\dp>, C<\ddp>, C<\l>, C<\dn>, C<\dt>, C<\d[+] table> (columns from
 C<columns>, options), C<\c>, C<\conninfo>;
 C<pg_lsclusters>, C<pg_ctlcluster VER NAME start|stop|restart|reload|status>.
@@ -93,6 +96,22 @@ C<DELETE FROM> (change the state — the rules see it), C<CREATE [UNIQUE] INDEX
 C<indexes> of the table: C<name>, C<columns>, C<method>, C<unique>). Another built-in function (C<pg_proc> of PostgreSQL 15), a sub-select, C<CASE>, a
 window, a type modifier other than C<numeric(p,s)> — anything beyond that is a B<simulation gap>
 (neutral answer); a function PostgreSQL does not have is C<function … does not exist>.
+
+B<Session> (until the end of the psql call): C<SET ROLE>, C<RESET ROLE>, C<SET SESSION
+AUTHORIZATION> (the authenticated user must be superuser), C<SET param = value>, C<RESET param>,
+C<SHOW> (also C<role>, C<session_authorization>, C<is_superuser>); C<current_user>, C<session_user>,
+the permission checks, C<current_setting> and C<pg_settings> (C<source> C<session>) follow.
+Settings with context C<user> or C<superuser> can be set; integers with units, booleans and the
+enums C<synchronous_commit>, C<password_encryption>; anything else (C<SET LOCAL>, C<SET TIME ZONE>,
+another enum) is a gap.
+
+B<OIDs>: an C<oid> column shows the number from C<oid> of the object in the state, or the fixed one
+of initdb (role C<postgres> 10, database C<postgres> 5, schema C<public> 2200 …); without one,
+showing it is a gap. Joins (C<r.oid = c.relowner>) and C<::regrole>/C<::regclass> work by name.
+C<pg_hba_file_rules> parses the file like PostgreSQL 15: C<address>/C<netmask> apart,
+C<options>, and C<error> for a broken line (other columns NULL); C<settings.ssl> (default C<on>)
+decides about C<hostssl>. C<pg_stat_activity> shows the sessions of other roles to a role without
+C<pg_read_all_stats> only with who and where (C<query> C<< <insufficient privilege> >>).
 
 B<WAL positions>: C<pg_current_wal_lsn()> is the furthest position the slots retain WAL
 up to (C<restart_lsn>, default C<0/3000000>, plus C<retained>), at least C<0/9A000000>; a
@@ -749,6 +768,33 @@ sub _activity_rows {
 
 sub _activity_n { my ($pg) = @_; my $n = 0; $n += $_->{count} // 1 for @{ $pg->{activity} || [] }; return $n }
 
+# OID eines Objekts: intern Name und, wo bekannt, die Zahl ("\x01name\x02zahl"). Gleichheit (JOIN ON
+# x.oid = y.relowner) und ::regrole/::regclass gehen ueber den Namen; gezeigt wird die Zahl. Bekannt
+# ist sie aus dem Zustand (oid am Objekt) oder fuer die festen Objekte von initdb; sonst ist das
+# Zeigen eine Luecke, keine erfundene Zahl.
+our %FIXED_OID = (
+    role      => { postgres => 10, pg_monitor => 3373, pg_read_all_settings => 3374, pg_read_all_stats => 3375,
+                   pg_stat_scan_tables => 3377, pg_signal_backend => 4200 },
+    database  => { template1 => 1, template0 => 4, postgres => 5 },
+    namespace => { pg_catalog => 11, public => 2200 },
+);
+
+sub _oid {
+    my ( $pg, $kind, $key ) = @_;
+    return undef unless defined $key;
+    my ( $obj, $name ) = $kind eq 'role' ? ( ( $pg->{roles} || {} )->{$key}, $key )
+        : $kind eq 'database' ? ( ( $pg->{databases} || {} )->{$key}, $key )
+        : $kind eq 'namespace' ? ( ( $pg->{schemas} || {} )->{$key}, ( split /\./, $key, 2 )[1] )
+        : ( ( $pg->{tables} || {} )->{$key}, join '.', ( split /\./, $key, 3 )[ 1, 2 ] );
+    my $n = ref $obj eq 'HASH' && defined $obj->{oid} ? $obj->{oid} : ( $FIXED_OID{$kind} || {} )->{$name};
+    return "\x01$name\x02" . ( $n // '' );
+}
+
+sub _is_oid { return defined $_[0] && $_[0] =~ /\x01/ }
+sub _oid_name { my ($v) = @_; return _is_oid($v) && $v =~ /\A\x01(.*)\x02\d*\z/s ? $1 : $v }
+# die Zahl einer OID; ohne bekannte Zahl eine Luecke
+sub _oid_num { my ($v) = @_; return $v unless _is_oid($v); die "gap\n" unless $v =~ /\A\x01.*\x02(\d+)\z/s; return $1 }
+
 # --- Rollen und Rechte --------------------------------------------------------
 
 sub _role { my ( $pg, $r ) = @_; return $pg->{roles}{$r} }
@@ -865,7 +911,7 @@ sub _connect {
         if $n >= $max - $res && !$role->{superuser};
     return qq{psql: error: $where: FATAL:  permission denied for database "$db"\nDETAIL:  User does not have CONNECT privilege.}
         if $db ne 'postgres' && !_has_priv( $pg, $user, "database:$db", 'CONNECT' );
-    return ( undef, { user => $user, db => $db } );
+    return ( undef, { user => $user, db => $db, auth => $user, session_user => $user } );
 }
 
 =func psql
@@ -878,13 +924,15 @@ sub psql {
     my ( $dev, $av, $ctx, $os_user ) = @_;
     $os_user //= 'root';
     my %o = ( user => $os_user, port => 5432 );
-    my ( @cmds, $list, %fmt, $db );
+    my ( @cmds, $list, %fmt, $db, %var );
     my @a = @$av;
     while (@a) {
         my $x = shift @a;
         if    ( $x eq '-c' || $x eq '--command' ) { push @cmds, shift(@a) // '' }
         elsif ( $x =~ /\A--command=(.*)\z/s )      { push @cmds, $1 }
         elsif ( $x =~ /\A-c(.+)\z/s )              { push @cmds, $1 }
+        elsif ( $x eq '-f' || $x eq '--file' )     { push @cmds, [ file => shift(@a) // '' ] }
+        elsif ( $x =~ /\A(?:--file=|-f)(.+)\z/s )  { push @cmds, [ file => $1 ] }
         elsif ( $x eq '-U' || $x eq '--username' ) { $o{user} = shift @a }
         elsif ( $x =~ /\A-U(.+)\z/ || $x =~ /\A--username=(.+)\z/ ) { $o{user} = $1 }
         elsif ( $x eq '-d' || $x eq '--dbname' )   { $db = shift @a }
@@ -894,11 +942,11 @@ sub psql {
         elsif ( $x eq '-p' || $x eq '--port' )     { $o{port} = shift @a }
         elsif ( $x =~ /\A-p(\d+)\z/ || $x =~ /\A--port=(\d+)\z/ ) { $o{port} = $1 }
         elsif ( $x eq '-l' || $x eq '--list' )     { $list = 1 }
-        elsif ( $x eq '-f' || $x eq '--file' )     { push @GAPS, 'psql -f'; return ( '', 0 ) }
         elsif ( $x =~ /\A-([tAxXqwW]+)c\z/ )       { $fmt{$_} = 1 for split //, $1; push @cmds, shift(@a) // q{} }    # -Atc 'sql'
         elsif ( $x =~ /\A-([tAxXqwW]+)\z/ )        { $fmt{$_} = 1 for split //, $1 }
         elsif ( $x =~ /\A--(?:tuples-only|no-align|expanded|no-psqlrc|quiet)\z/ ) { $fmt{ { 'tuples-only' => 't', 'no-align' => 'A', expanded => 'x' }->{ substr $x, 2 } // 'X' } = 1 }
-        elsif ( $x =~ /\A-v\z|\A--set\z/ )         { shift @a }
+        elsif ( $x =~ /\A-v\z|\A--set\z|\A--variable\z/ ) { my $s = shift(@a) // ''; $var{ uc $1 } = $2 if $s =~ /\A(\w+)=(.*)\z/ }
+        elsif ( $x =~ /\A(?:-v|--set=|--variable=)(\w+)=(.*)\z/ ) { $var{ uc $1 } = $2 }
         elsif ( $x =~ /\Apostgres(?:ql)?:\/\/(?:([^:@\/]+)(?::[^@\/]*)?@)?([^:\/?]+)?(?::(\d+))?(?:\/([^?]+))?/ ) {
             $o{user} = $1 if defined $1;
             $o{host} = $2 if defined $2;
@@ -916,7 +964,10 @@ sub psql {
         elsif ( $x !~ /\A-/ )                      { if ( !defined $db ) { $db = $x } else { $o{user} = $x } }
         else  { return ( "psql: error: unrecognized option '$x'\nTry \"psql --help\" for more information.", 0 ) }
     }
-    if ( !@cmds && !$list ) { push @GAPS, 'psql (interaktiv)'; return ( '', 0 ) }
+    if ( !@cmds && !$list ) {    # ohne -c/-f: SQL auf stdin (Heredoc, Pipe); ohne stdin waere es interaktiv
+        if ( !defined $ctx->{stdin} ) { push @GAPS, 'psql (interaktiv)'; return ( '', 0 ) }
+        push @cmds, [ stdin => $ctx->{stdin} ];
+    }
     $o{db} = $db // $o{user};
     $o{db} = 'postgres' if $list && !defined $db;
     $o{os_user} = $os_user;
@@ -947,7 +998,35 @@ sub psql {
     return _out( _list_dbs( $pg, $sess ) ) if $list;
     my ( @out, $ok );
     $ok = 1;
+    my $stop = _norm_val( $var{ON_ERROR_STOP} // 'off' ) eq 'on';
     for my $c (@cmds) {
+        if ( ref $c ) {    # -f DATEI oder stdin: Anweisung fuer Anweisung, nach einem Fehler weiter (ohne ON_ERROR_STOP)
+            my ( $kind, $name ) = @$c;
+            my $text = $name;
+            if ( $kind eq 'file' ) {
+                my $path = $name =~ m{\A/} ? $name : ( $ctx->{cwd} // '/root' ) . '/' . $name;
+                1 while $path =~ s{/\./|//}{/};
+                my $f = ( $dev->{files} || {} )->{$path};
+                return ( join( "\n", @out, "psql: error: $name: No such file or directory" ), 0 ) unless defined $f;
+                if ( ref $f eq 'HASH' && !defined $f->{content} ) { push @GAPS, "psql -f $name"; return ( join( "\n", @out ), 0 ) }
+                $text = ref $f eq 'HASH' ? $f->{content} : $f;
+            }
+            for my $p ( _split_sql_at($text) ) {
+                my ( $st, $end ) = @$p;
+                @{$sess}{qw( query qoff )} = ( $st, 0 );    # jede Anweisung eine eigene Anfrage
+                my $g = @GAPS;
+                my ( $t, $k ) = _statement( $pg, $sess, $st );
+                if ( !$k && @GAPS > $g ) { push @out, $t if defined $t && length $t; return ( join( "\n", @out ), 0 ) }
+                if ( !$k && $kind eq 'file' && defined $t ) {
+                    my $line = 1 + ( () = substr( $text, 0, $end ) =~ /\n/g );
+                    $t = "psql:$name:$line: $t" if $t =~ /\AERROR:/;
+                }
+                push @out, $t if defined $t && length $t;
+                if ( !$k && $stop ) { $ok = 0; last }
+            }
+            last unless $ok;
+            next;
+        }
         my $at = 0;
         for my $st ( _split_sql($c) ) {
             # Fehlerposition: psql -c schickt den ganzen Text als eine Anfrage
@@ -965,6 +1044,22 @@ sub psql {
 }
 
 sub _out { return ( $_[0], 1 ) }
+
+# wie _split_sql, mit der Stelle, an der die Anweisung endet (fuer die Zeilennummer von psql -f)
+sub _split_sql_at {
+    my ($s) = @_;
+    my ( $cur, $q, $i, @out ) = ( '', '', -1 );
+    for my $ch ( split //, $s ) {
+        $i++;
+        if ($q) { $cur .= $ch; $q = '' if $ch eq $q; next }
+        if ( $ch eq "'" || $ch eq '"' ) { $q = $ch; $cur .= $ch; next }
+        if ( $ch eq ';' ) { push @out, [ $cur, $i ]; $cur = ''; next }
+        if ( $ch eq "\n" && $cur =~ /\A\s*\\/ ) { push @out, [ $cur, $i ]; $cur = ''; next }
+        $cur .= $ch;
+    }
+    push @out, [ $cur, length $s ];
+    return map { [ $_->[0] =~ s/\A\s+|\s+\z//gr, $_->[1] ] } grep { $_->[0] =~ /\S/ } @out;
+}
 
 sub _split_sql {
     my ($s) = @_;
@@ -1005,11 +1100,11 @@ sub _table {
     # wie psql: Kopf zentriert, Zahlen rechtsbuendig, letzte Spalte ohne Fuellung rechts
     my @w = map { length $cols->[$_] } 0 .. $#$cols;
     for my $row (@r) { for ( 0 .. $#$cols ) { $w[$_] = length $row->[$_] if length $row->[$_] > $w[$_] } }
-    # rechtsbuendig sind die Zahlentypen; ohne Typ (oder bei oid, das hier Namen traegt) entscheidet der Inhalt
+    # rechtsbuendig sind die Zahlentypen; ohne Typ entscheidet der Inhalt
     my @num = $o{text} ? () : map {
         my $i = $_;
         my $t = ( $o{types} || [] )->[$i];
-        defined $t && $t ne 'oid' ? ( $NUMT{$t} || $t eq 'xid' ? 1 : 0 ) : @r && !grep { $_->[$i] !~ /\A-?\d+(?:\.\d+)?\z/ } @r;
+        defined $t ? ( $NUMT{$t} || $t eq 'xid' || $t eq 'oid' ? 1 : 0 ) : @r && !grep { $_->[$i] !~ /\A-?\d+(?:\.\d+)?\z/ } @r;
     } 0 .. $#$cols;
     my $line = sub {
         my ($v) = @_;
@@ -1039,6 +1134,68 @@ sub _list_dbs {
 
 # --- Sichten -----------------------------------------------------------------
 
+# eine Zeile von pg_hba.conf wie pg_hba_file_rules: Spalten oder der Fehlertext (Wortlaut PostgreSQL 15);
+# was hier nicht sicher geprueft wird, ist eine Luecke
+our %HBA_METHOD = map { $_ => 1 } qw( trust reject md5 password scram-sha-256 gss ident peer pam ldap radius cert );
+
+sub _hba_rule {
+    my ( $f, $ssl ) = @_;
+    die "gap\n" if grep {/["@]/} @$f;    # Anfuehrungszeichen, eingebundene Dateien
+    my $type = shift @$f;
+    return qq{invalid connection type "$type"} unless $type =~ /\A(?:local|host|hostssl|hostnossl|hostgssenc|hostnogssenc)\z/;
+    return 'hostssl record cannot match because SSL is disabled' if $type eq 'hostssl' && !$ssl;
+    my $db = shift(@$f) // return 'end-of-line before database specification';
+    my $us = shift(@$f) // return 'end-of-line before role specification';
+    my ( $addr, $mask );
+    if ( $type ne 'local' ) {
+        my $a = shift(@$f) // return 'end-of-line before IP address specification';
+        if ( $a =~ /\A(?:all|samehost|samenet)\z/ ) { $addr = $a }
+        elsif ( $a =~ m{\A([^/]+)/(.*)\z} ) {
+            my ( $ip, $len ) = ( $1, $2 );
+            my $v6 = $ip =~ /:/;
+            return qq{specifying both host name and CIDR mask is invalid: "$a"} unless $v6 || _ipv4($ip);
+            die "gap\n" if $v6 && $ip !~ /\A[0-9a-fA-F:]+\z/;
+            return qq{invalid CIDR mask in address "$a"} unless $len =~ /\A\d+\z/ && $len <= ( $v6 ? 128 : 32 );
+            ( $addr, $mask ) = ( $ip, $v6 ? _v6mask($len) : join '.', unpack 'C4', pack 'N', $len ? ( 0xffffffff << ( 32 - $len ) ) & 0xffffffff : 0 );
+        }
+        elsif ( _ipv4($a) ) {    # Adresse und Netzmaske getrennt
+            my $m = shift(@$f) // die "gap\n";
+            die "gap\n" unless _ipv4($m);
+            ( $addr, $mask ) = ( $a, $m );
+        }
+        elsif ( $a =~ /\A[A-Za-z0-9][A-Za-z0-9.-]*\z/ && $a !~ /\A[\d.]+\z/ ) { $addr = $a }    # Rechnername
+        else { die "gap\n" }
+    }
+    my $method = shift(@$f) // return 'end-of-line before authentication method';
+    return qq{invalid authentication method "$method"} unless $HBA_METHOD{$method};
+    my @opt;
+    for my $o (@$f) {
+        return "authentication option not in name=value format: $o" unless $o =~ /\A([^=]+)=(.*)\z/;
+        my ( $k, $v ) = ( $1, $2 );
+        if ( $k eq 'clientcert' ) {
+            return 'clientcert can only be configured for "hostssl" rows' unless $type eq 'hostssl';
+            die "gap\n" unless $v =~ /\Averify-(?:ca|full)\z/;
+        }
+        elsif ( $k ne 'map' || $method !~ /\A(?:peer|ident|cert|gss)\z/ ) { die "gap\n" }
+        push @opt, $o;
+    }
+    return { type => $type, database => "{$db}", user_name => "{$us}", address => $addr, netmask => $mask, auth_method => $method,
+        options => @opt ? '{' . join( ',', @opt ) . '}' : undef };
+}
+
+sub _ipv4 { my ($ip) = @_; return $ip =~ /\A(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\z/ && !grep { $_ > 255 } $1, $2, $3, $4 }
+
+# IPv6-Netzmaske wie inet_ntop (laengste Nullfolge ab zwei Gruppen als ::)
+sub _v6mask {
+    my ($len) = @_;
+    my @g = map { my $b = $len - 16 * $_; $b >= 16 ? 'ffff' : $b <= 0 ? '0' : sprintf '%x', ( 0xffff << ( 16 - $b ) ) & 0xffff } 0 .. 7;
+    my $t = join ':', @g;
+    my ($z) = sort { length $b <=> length $a } $t =~ /((?:\A|:)0(?::0)+(?::|\z))/g;
+    return $t unless defined $z;
+    $t =~ s/\Q$z\E/::/;
+    return $t;
+}
+
 sub _wal_needed {
     my ($pg) = @_;
     my $keep = 0;
@@ -1065,13 +1222,23 @@ sub _view {
     my ( $pg, $sess, $name ) = @_;
     my $db = $sess->{db};
     if ( $name eq 'pg_stat_activity' ) {
-        return [ map { my $a = $_; +{ ( map { $_ => $a->{$_} } qw( pid usename datname client_addr application_name state ) ),
+        my @r = map { my $a = $_; +{ ( map { $_ => $a->{$_} } qw( pid usename datname client_addr application_name state ) ),
+                    datid => _oid( $pg, database => $a->{datname} ), usesysid => _oid( $pg, role => $a->{usename} ),
                     backend_start => $a->{backend_start} // _ts( $NOW - 86400 ), state_change => $a->{state_change} // _ts( $NOW - 180 ),
                     query_start => $a->{query_start} // $a->{state_change} // _ts( $NOW - 180 ),
                     xact_start => ( $a->{state} // '' ) =~ /\A(?:active|idle in transaction)/ ? $a->{xact_start} // $a->{state_change} // _ts( $NOW - 180 ) : undef,
                     wait_event_type => ( $a->{state} // '' ) =~ /\Aidle/ ? 'Client' : undef, wait_event => ( $a->{state} // '' ) =~ /\Aidle/ ? 'ClientRead' : undef,
                     query => $a->{query} // '', backend_type => 'client backend', client_port => 50000 + ( $a->{pid} % 10000 ) } }
-            _activity_rows($pg), { pid => 9999, usename => $sess->{user}, datname => $db, application_name => 'psql', state => 'active' } ];
+            _activity_rows($pg), { pid => 9999, usename => $sess->{auth} // $sess->{user}, datname => $db, application_name => 'psql', state => 'active' };
+        # fremde Sitzungen ohne pg_read_all_stats und ohne Mitgliedschaft in deren Rolle: nur, wer und wo (wie PostgreSQL 15)
+        my @mine = _memberships( $pg, $sess->{user} );
+        my %see = map { $_ => 1 } @mine;
+        return \@r if _is_super( $pg, $sess->{user} ) || $see{pg_read_all_stats} || $see{pg_monitor};
+        return [ map { my $x = $_; $see{ $x->{usename} // '' } ? $x : +{
+                ( map { $_ => $x->{$_} } qw( pid usename datname application_name datid usesysid ) ),
+                ( map { $_ => undef } qw( leader_pid client_addr client_hostname client_port backend_start xact_start query_start state_change
+                    wait_event_type wait_event state backend_xid query_id backend_type ) ),
+                query => '<insufficient privilege>' } } @r ];
     }
     if ( $name eq 'pg_replication_slots' ) {
         my $cur = _cur_lsn($pg);
@@ -1106,7 +1273,7 @@ sub _view {
                 ( map { exists $w->{$_} ? ( $_ => $w->{$_} ) : () }
                     qw( usename application_name client_addr client_port backend_start backend_xmin sent_lsn write_lsn replay_lsn
                         write_lag flush_lag replay_lag reply_time ) ) );
-            $x{usesysid} = $x{usename} if exists $x{usename};
+            $x{usesysid} = _oid( $pg, role => $x{usename} ) if exists $x{usename};
             $x{client_hostname} = undef unless _norm_val( ( $pg->{settings} || {} )->{log_hostname} // 'off' ) eq 'on';
             if ( $flush eq $cur ) { $x{$_} //= $cur for qw( sent_lsn write_lsn ) }
             @x{qw( sync_priority sync_state )} = ( 0, 'async' ) if $sync !~ /\S/ || $sync =~ /\A\s*''\s*\z/;
@@ -1132,7 +1299,7 @@ sub _view {
             my $x = $pg->{tables}{$k};
             push @t, $name eq 'pg_tables'
                 ? { schemaname => $s, tablename => $t, tableowner => $x->{owner} }
-                : { relid => "$s.$t", schemaname => $s, relname => $t, n_live_tup => $x->{n_live_tup} // 0, n_dead_tup => $x->{n_dead_tup} // 0,
+                : { relid => _oid( $pg, relation => $k ), schemaname => $s, relname => $t, n_live_tup => $x->{n_live_tup} // 0, n_dead_tup => $x->{n_dead_tup} // 0,
                     last_vacuum => $x->{last_vacuum}, last_autovacuum => $x->{last_autovacuum}, last_analyze => $x->{last_analyze},
                     last_autoanalyze => $x->{last_autoanalyze}, autovacuum_count => $x->{autovacuum_count} // 0, _size => _bytes( $x->{size} ),
                     _reloptions => $x->{reloptions} || [] };
@@ -1154,10 +1321,12 @@ sub _view {
             my $g = $GUC{$k} || {};
             my $val = exists( ( $pg->{settings} || {} )->{$k} ) ? $pg->{settings}{$k} : $g->{boot};
             my ($s) = exists( ( $pg->{settings} || {} )->{$k} ) ? grep { defined $_->[1]{$k} && _guc_base( $k, $_->[1]{$k} ) eq _guc_base( $k, $val ) } @src : ();
-            { name => $k, setting => _guc_base( $k, $val ), unit => length( $g->{unit} // '' ) ? $g->{unit} : undef, context => $CONTEXT{$k} // 'sighup',
+            my $sv = ( $sess->{set} || {} )->{$k};    # SET in der Sitzung
+            { name => $k, setting => defined $sv ? $sv : _guc_base( $k, $val ), unit => length( $g->{unit} // '' ) ? $g->{unit} : undef, context => $CONTEXT{$k} // 'sighup',
                 vartype => $g->{vartype} // 'string', category => $g->{category}, short_desc => undef, extra_desc => undef,
                 boot_val => $g->{boot}, reset_val => _guc_base( $k, $val ), min_val => undef, max_val => undef, enumvals => undef,
-                source => $s ? 'configuration file' : 'default', sourcefile => $s ? $s->[0] : undef, sourceline => $s ? $s->[2]{$k} : undef,
+                source => defined $sv ? 'session' : $s ? 'configuration file' : 'default',
+                sourcefile => !defined $sv && $s ? $s->[0] : undef, sourceline => !defined $sv && $s ? $s->[2]{$k} : undef,
                 pending_restart => $p{$k} ? 't' : 'f' }
         } sort keys %all ];
     }
@@ -1187,7 +1356,7 @@ sub _view {
     if ( $name eq 'pg_authid' ) {
         die "permission denied for table pg_authid\n" unless _is_super( $pg, $sess->{user} );
         return [ map { my $r = $pg->{roles}{$_};
-            { oid => $_, rolname => $_, rolsuper => $r->{superuser} ? 't' : 'f', rolcanlogin => ( $r->{login} || $r->{superuser} ) ? 't' : 'f',
+            { oid => _oid( $pg, role => $_ ), rolname => $_, rolsuper => $r->{superuser} ? 't' : 'f', rolcanlogin => ( $r->{login} || $r->{superuser} ) ? 't' : 'f',
               rolcreaterole => $r->{createrole} ? 't' : 'f', rolcreatedb => $r->{createdb} ? 't' : 'f', rolinherit => 't',
               rolreplication => $r->{replication} ? 't' : 'f', rolbypassrls => $r->{bypassrls} ? 't' : 'f', rolconnlimit => -1, rolvaliduntil => undef,
               rolpassword => $r->{password} ? 'SCRAM-SHA-256$4096:' . substr( Digest::MD5::md5_base64("salz:$_"), 0, 22 ) . '==$'
@@ -1195,34 +1364,33 @@ sub _view {
     }
     if ( $name eq 'pg_roles' ) {
         return [ map { my $r = $pg->{roles}{$_};
-            { oid => $_, rolname => $_, rolsuper => $r->{superuser} ? 't' : 'f', rolcanlogin => ( $r->{login} || $r->{superuser} ) ? 't' : 'f',
+            { oid => _oid( $pg, role => $_ ), rolname => $_, rolsuper => $r->{superuser} ? 't' : 'f', rolcanlogin => ( $r->{login} || $r->{superuser} ) ? 't' : 'f',
               rolcreaterole => $r->{createrole} ? 't' : 'f', rolcreatedb => $r->{createdb} ? 't' : 'f',
               rolreplication => $r->{replication} ? 't' : 'f', rolbypassrls => $r->{bypassrls} ? 't' : 'f', rolinherit => 't',
               rolconnlimit => -1, rolvaliduntil => undef, rolpassword => '********', rolconfig => undef } } sort keys %{ $pg->{roles} || {} } ];
     }
     if ( $name eq 'pg_auth_members' ) {
         my $m = $pg->{members} || {};
-        return [ map { my $g = $_; map { +{ roleid => $g, member => $_, grantor => 'postgres', admin_option => 'f' } } @{ $m->{$g} || [] } } sort keys %$m ];
+        return [ map { my $g = $_; map { +{ roleid => _oid( $pg, role => $g ), member => _oid( $pg, role => $_ ), grantor => _oid( $pg, role => 'postgres' ), admin_option => 'f' } } @{ $m->{$g} || [] } } sort keys %$m ];
     }
     if ( $name eq 'pg_default_acl' ) {
         my %k = ( tables => 'r', sequences => 'S', functions => 'f', types => 'T', schemas => 'n' );
-        return [ map { +{ defaclrole => $_->{role}, defaclnamespace => $_->{schema} // 0, defaclobjtype => $k{ lc( $_->{on} // 'tables' ) } // 'r',
+        return [ map { +{ defaclrole => _oid( $pg, role => $_->{role} ), defaclnamespace => defined $_->{schema} ? _oid( $pg, namespace => "$db.$_->{schema}" ) : 0, defaclobjtype => $k{ lc( $_->{on} // 'tables' ) } // 'r',
             defaclacl => '{' . ( $_->{grantee} eq 'PUBLIC' ? '' : $_->{grantee} ) . '=' . _acl_letters( $_->{privs} ) . "/$_->{role}}" } }
             grep { ( $_->{db} // $db ) eq $db } @{ $pg->{default_acl} || [] } ];
     }
     if ( $name eq 'pg_hba_file_rules' ) {
         my $i = 0;
         my @r;
+        my $ssl = _norm_val( ( $pg->{settings} || {} )->{ssl} // 'on' ) eq 'on';    # Debian: ssl = on
         for my $l ( split /\n/, _file( $sess->{srv}, $pg->{hba} ) // '' ) {
             $i++;
             ( my $x = $l ) =~ s/#.*//;
             $x =~ s/\A\s+|\s+\z//g;
             next unless length $x;
-            my @f = split /\s+/, $x;
-            my $type = shift @f;
-            my ( $d, $u ) = ( shift @f, shift @f );
-            my $addr = $type eq 'local' ? undef : shift @f;
-            push @r, { line_number => $i, type => $type, database => "{$d}", user_name => "{$u}", address => $addr, auth_method => shift(@f) };
+            my $row = _hba_rule( [ split /\s+/, $x ], $ssl );
+            push @r, ref $row ? { line_number => $i, %$row, error => undef }
+                : { line_number => $i, ( map { $_ => undef } qw( type database user_name address netmask auth_method options ) ), error => $row };
         }
         return \@r;
     }
@@ -1230,22 +1398,23 @@ sub _view {
         return [ map {
             my ( $d, $sch, $t ) = split /\./, $_, 3;
             my $x = $pg->{tables}{$_};
-            $d eq $db ? +{ oid => "$sch.$t", relname => $t, relnamespace => $sch, relowner => $x->{owner} // 'postgres', relkind => 'r',
-                reltuples => $x->{n_live_tup} // 0, relpages => int( _bytes( $x->{size} ) / 8192 ), relhasindex => @{ $x->{indexes} || [] } ? 't' : 'f',
+            $d eq $db ? +{ oid => _oid( $pg, relation => $_ ), relname => $t, relnamespace => _oid( $pg, namespace => "$d.$sch" ),
+                relowner => _oid( $pg, role => $x->{owner} // 'postgres' ), relkind => 'r',
+                reltuples => _fout( $x->{n_live_tup} // 0, 'real' ), relpages => int( _bytes( $x->{size} ) / 8192 ), relhasindex => @{ $x->{indexes} || [] } ? 't' : 'f',
                 relacl => _acl_text( $pg, "table:$_", $x->{owner} // 'postgres' ),
                 reloptions => @{ $x->{reloptions} || [] } ? '{' . join( ',', @{ $x->{reloptions} } ) . '}' : undef,
                 _size => _bytes( $x->{size} ) } : ();
         } sort keys %{ $pg->{tables} || {} } ];
     }
     if ( $name eq 'pg_database' ) {
-        return [ map { { oid => $_, datname => $_, datdba => ( $pg->{databases}{$_} || {} )->{owner} // 'postgres',
+        return [ map { { oid => _oid( $pg, database => $_ ), datname => $_, datdba => _oid( $pg, role => ( $pg->{databases}{$_} || {} )->{owner} // 'postgres' ),
             datallowconn => ( ( $pg->{databases}{$_} || {} )->{allowconn} // 1 ) ? 't' : 'f', datistemplate => 'f', datconnlimit => -1,
             encoding => 6, datcollate => 'C.UTF-8', datctype => 'C.UTF-8', datlocprovider => 'c',
             datacl => _acl_text( $pg, "database:$_", ( $pg->{databases}{$_} || {} )->{owner} // 'postgres' ) } }
             'postgres', grep { $_ ne 'postgres' } sort keys %{ $pg->{databases} || {} } ];
     }
     if ( $name eq 'pg_namespace' ) {
-        return [ map { my ( $d, $n ) = split /\./, $_, 2; $d eq $db ? +{ oid => $n, nspname => $n, nspowner => $pg->{schemas}{$_}{owner} // 'postgres',
+        return [ map { my ( $d, $n ) = split /\./, $_, 2; $d eq $db ? +{ oid => _oid( $pg, namespace => $_ ), nspname => $n, nspowner => _oid( $pg, role => $pg->{schemas}{$_}{owner} // 'postgres' ),
             nspacl => _acl_text( $pg, "schema:$_", $pg->{schemas}{$_}{owner} // 'postgres' ) } : () } sort keys %{ $pg->{schemas} || {} } ];
     }
     return undef;
@@ -1736,7 +1905,7 @@ sub _iv_fmt {
     my ( $d, $us ) = @_;
     die "gap\n" if $d && $us && ( $d < 0 ) != ( $us < 0 );
     my @p;
-    push @p, $d . ( abs($d) == 1 ? ' day' : ' days' ) if $d;
+    push @p, $d . ( $d == 1 ? ' day' : ' days' ) if $d;
     if ( $us || !$d ) {
         my $a = abs $us;
         my $sec = int( $a / 1_000_000 );
@@ -1755,6 +1924,11 @@ sub _iv_us { my ($v) = @_; my ( $d, $us ) = _iv_parse($v); return defined $d ? $
 sub _cast_val {
     my ( $v, $from, $to, $mod, $pos ) = @_;
     return undef unless defined $v;
+    if ( _is_oid($v) ) {    # ::regrole/::regclass zeigen den Namen, alles andere die Zahl
+        return $v if $to eq 'oid';
+        return _oid_name($v) if $to =~ /\Areg/;
+        $v = _oid_num($v);
+    }
     $from //= '';
     my $bad = sub { die { msg => qq{invalid input syntax for type $to: "$v"}, pos => $pos } };
     if ( $IRANGE{$to} ) {
@@ -1841,7 +2015,7 @@ sub _cast_val {
         die "gap\n" unless $TEXTISH{$from} && $v =~ m{\A(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:/(\d+))?\z} && !grep { $_ > 255 } $1, $2, $3, $4;
         return $v =~ s{/32\z}{}r;
     }
-    return $v if $to eq 'oid' || $to =~ /\Areg/;    # Objekte stehen hier mit ihrem Namen
+    return $v if $to eq 'oid' || $to =~ /\Areg/;    # Text nach reg*: der Name; gleich einer OID ueber den Namen (_cmpv)
     return $v if $from eq $to;
     die "gap\n";
 }
@@ -1858,7 +2032,7 @@ sub _castable {
 }
 
 # Text eines Werts fuer || (Cast nach text)
-sub _txt { my ( $v, $t ) = @_; return ( $t // '' ) eq 'boolean' ? ( $v eq 't' ? 'true' : 'false' ) : $v }
+sub _txt { my ( $v, $t ) = @_; $v = _oid_num($v); return ( $t // '' ) eq 'boolean' ? ( $v eq 't' ? 'true' : 'false' ) : $v }
 
 # Vergleichstyp zweier Seiten: Zahlen numerisch, sonst gleicher Typ, sonst lose (wie bisher)
 sub _cmptype {
@@ -1890,6 +2064,16 @@ sub _truth { my ($v) = @_; return defined $v && $v ne 'f' && $v ne '0' && $v ne 
 
 sub _cmpv {
     my ( $a, $b ) = @_;
+    if ( _is_oid($a) || _is_oid($b) ) {
+        if ( _is_oid($a) && _is_oid($b) ) {    # beide Zahlen bekannt: nach Zahl; sonst nur Gleichheit sicher
+            my ( $x, $y ) = map { /\x02(\d+)\z/ ? $1 : undef } $a, $b;
+            return defined $x && defined $y ? $x <=> $y : $a cmp $b;
+        }
+        # gegen eine Zahl die Zahl der OID, gegen einen Namen (::regrole) der Name
+        my ( $o, $x, $s ) = _is_oid($a) ? ( $a, $b, 1 ) : ( $b, $a, -1 );
+        return $s * ( _oid_num($o) <=> $x ) if defined $x && $x =~ /\A\d+\z/;
+        return $s * ( _oid_name($o) cmp( $x // '' ) );
+    }
     return ( $a <=> $b ) if defined $a && defined $b && "$a" =~ /\A-?\d+(?:\.\d+)?\z/ && "$b" =~ /\A-?\d+(?:\.\d+)?\z/;
     return ( ( $a // '' ) cmp( $b // '' ) );
 }
@@ -1973,11 +2157,17 @@ sub _an1 {
         my @hit;
         if ( defined $qual ) {
             @hit = grep { $src->[$_]{alias} eq $qual } 0 .. $#$src;
-            die "gap\n" unless @hit == 1;    # Verweis auf eine Quelle, die die Anfrage nicht hat
-            die "column $qual.$name does not exist\n" unless exists $src->[ $hit[0] ]{cols}{$name};
+            if ( !@hit ) {    # Verweis auf eine Quelle, die die Anfrage nicht hat
+                my ($named) = grep { ( $_->{name} =~ s/\A.*\.//r ) eq $qual } @$src;
+                die { msg => qq{invalid reference to FROM-clause entry for table "$qual"}, pos => $e->[1],
+                    hint => qq{Perhaps you meant to reference the table alias "$named->{alias}".} } if $named;
+                die { msg => qq{missing FROM-clause entry for table "$qual"}, pos => $e->[1] };
+            }
+            die "gap\n" unless @hit == 1;
+            die { msg => "column $qual.$name does not exist", pos => $e->[1] } unless exists $src->[ $hit[0] ]{cols}{$name};
         }
         else { @hit = grep { exists $src->[$_]{cols}{$name} } 0 .. $#$src }
-        die qq{column "$name" does not exist\n} unless @hit;
+        die { msg => qq{column "$name" does not exist}, pos => $e->[1] } unless @hit;
         die "gap\n" if @hit > 1;    # mehrdeutig
         $env->{res}{ refaddr $e } = $hit[0];
         return $src->[ $hit[0] ]{cols}{$name};
@@ -2202,8 +2392,10 @@ sub _ev {
                 my $s = $d * 86400 + $us / 1_000_000;
                 return _ts( $op eq '+' ? $ea + $s : $ea - $s );
             }
-            my $d = $ea - ( _epoch($b) // die "gap\n" );    # Zeitstempel - Zeitstempel = Intervall
-            return sprintf( '%s%02d:%02d:%02d', $d < 0 ? '-' : '', abs($d) / 3600, abs($d) % 3600 / 60, abs($d) % 60 );
+            # Zeitstempel - Zeitstempel = Intervall, volle 24 h als Tage (wie timestamp_mi: justify_hours)
+            my $d = $ea - ( _epoch($b) // die "gap\n" );
+            my $days = ( $d < 0 ? -1 : 1 ) * int( abs($d) / 86400 );
+            return _iv_fmt( $days, ( $d - $days * 86400 ) * 1_000_000 );
         }
         return ( _lsn($a) - _lsn($b) )->bstr if $l eq 'pg_lsn';
         ( $a, $b ) = ( _cast_val( $a, $l, $t ), _cast_val( $b, $r, $t ) );
@@ -2506,17 +2698,18 @@ my %LEGACY = ( pg_size_pretty => 'text', version => 'text', current_user => 'nam
 # Werte der Funktionen, die schon vor der Typpruefung nachgebildet waren
 sub _legacy {
     my ( $name, $vals, $rowl, $env ) = @_;
-    my @v = @$vals;
+    my @v = map { _oid_name($_) } @$vals;    # Funktionen nehmen Objekte beim Namen
     my $row = { map { %{ $_ || {} } } @{ $rowl || [] } };
     my ( $pg, $sess ) = @{$env}{qw( pg sess )};
     return defined $v[0] ? _pretty( $v[0] ) : undef if $name eq q{pg_size_pretty};    # NULL bleibt NULL
     return 'PostgreSQL 15.8 (Debian 15.8-0+deb12u1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14) 12.2.0, 64-bit' if $name eq 'version';
-    return $sess->{user} if $name eq 'current_user' || $name eq 'session_user';
+    return $sess->{user} if $name eq 'current_user';
+    return $sess->{session_user} // $sess->{user} if $name eq 'session_user';
     return _ts($NOW) if $name =~ /\A(?:now|clock_timestamp|statement_timestamp|transaction_timestamp)\z/;
     return $sess->{db} if $name eq 'current_database';
     if ( $name eq 'pg_sleep' ) { _slept( $pg, $sess, $v[0], $env->{stmt} ); return '' }
     if ( $name eq 'current_setting' ) {
-        my $s = ( $pg->{settings} || {} )->{ $v[0] // '' };
+        my $s = _setting( $pg, $sess, $v[0] // '' );
         die qq{unrecognized configuration parameter "$v[0]"\n} unless defined $s;
         return $s;
     }
@@ -2540,7 +2733,13 @@ sub _legacy {
         return 't' if _is_super( $pg, $who );
         return ( grep { $_ eq $role } _memberships( $pg, $who ) ) ? 't' : 'f';
     }
-    if ( $name eq 'pg_database_size' ) { return 0 }
+    if ( $name eq 'pg_database_size' ) {    # Groesse aus databases.<db>.size; ohne sie eine Luecke
+        my $d = $v[0] // return undef;
+        die qq{database "$d" does not exist\n} unless ( $pg->{databases} || {} )->{$d} || $d eq 'postgres';
+        my $size = ( ( $pg->{databases} || {} )->{$d} || {} )->{size};
+        die "gap\n" unless defined $size;
+        return _bytes($size);
+    }
     die "must be superuser\n" if $name =~ /\Apg_(?:reload_conf|drop_replication_slot|terminate_backend|cancel_backend)\z/ && !_is_super( $pg, $sess->{user} );
     if ( $name eq 'pg_reload_conf' ) { _apply_config( $sess->{srv}, 0 ); return 't' }
     if ( $name eq 'pg_drop_replication_slot' ) {
@@ -2582,10 +2781,14 @@ sub _statement {
     ( my $u = $st ) =~ s/\s+/ /g;
 
     return ( '', 1 ) if $u =~ /\A(?:BEGIN|COMMIT|ROLLBACK|END|START TRANSACTION)\b/i;
+    my @set = _session_set( $pg, $sess, $u );
+    return @set if @set;
     if ( $u =~ /\ASHOW (\w+)\z/i ) {
         my $k = lc $1;
-        return _err(qq{unrecognized configuration parameter "$k"}) unless defined( ( $pg->{settings} || {} )->{$k} );
-        return ( _table( $sess, [$k], [ [ $pg->{settings}{$k} ] ], text => 1 ), 1 );
+        return _gap($st) if $k eq 'all';
+        my $v = _setting( $pg, $sess, $k );
+        return _err(qq{unrecognized configuration parameter "$k"}) unless defined $v;
+        return ( _table( $sess, [$k], [ [$v] ], text => 1 ), 1 );
     }
     if ( $u =~ /\AALTER SYSTEM (SET|RESET) (\w+)(?: ?(?:=|TO) ?(?:'([^']*)'|(\S+)))?\z/i ) {
         return _err('must be superuser to execute ALTER SYSTEM command') unless $super;
@@ -2724,6 +2927,101 @@ sub _statement {
         return ( $r, 1 );
     }
     return _gap($st);
+}
+
+# --- Sitzung: SET ROLE, SET SESSION AUTHORIZATION, SET/RESET param --------------------
+#
+# gilt bis zum Ende des psql-Aufrufs; current_user und die Rechtepruefung folgen der Rolle
+
+# Wert einer Einstellung fuer SHOW/current_setting: die der Sitzung, sonst die laufende
+sub _setting {
+    my ( $pg, $sess, $k ) = @_;
+    return $sess->{user} eq ( $sess->{session_user} // $sess->{user} ) ? 'none' : $sess->{user} if $k eq 'role';
+    return $sess->{session_user} // $sess->{user} if $k eq 'session_authorization';
+    return _is_super( $pg, $sess->{user} ) ? 'on' : 'off' if $k eq 'is_superuser';
+    return _guc_show( $k, $sess->{set}{$k} ) if exists( ( $sess->{set} || {} )->{$k} );
+    return $pg->{settings}{$k} if exists( ( $pg->{settings} || {} )->{$k} );
+    return $GUC{$k} ? _guc_show( $k, $GUC{$k}{boot} ) : undef;    # nicht gesetzt: der eingebaute Standard
+}
+
+# Zahl in der Grundeinheit -> Text wie SHOW: groesste Einheit, die glatt aufgeht
+sub _guc_show {
+    my ( $k, $n ) = @_;
+    my $u = ( $GUC{$k} || {} )->{unit} // '';
+    return $n unless length $u && $n =~ /\A\d+\z/ && $n > 0;
+    my @units = $u eq 'kB' ? ( [ TB => 1024**3 ], [ GB => 1024**2 ], [ MB => 1024 ], [ kB => 1 ] )
+        : $u eq 'ms' ? ( [ d => 86400000 ], [ h => 3600000 ], [ min => 60000 ], [ s => 1000 ], [ ms => 1 ] )
+        : $u eq 's'  ? ( [ d => 86400 ], [ h => 3600 ], [ min => 60 ], [ s => 1 ] )
+        : $u eq 'min' ? ( [ d => 1440 ], [ h => 60 ], [ min => 1 ] ) : return $n;
+    for my $x (@units) { return ( $n / $x->[1] ) . $x->[0] if $n % $x->[1] == 0 }
+    return $n;
+}
+
+our %SESSION_ENUM = ( synchronous_commit => [qw( on off local remote_write remote_apply )], password_encryption => [qw( md5 scram-sha-256 )] );
+
+# ( ausgabe, ok ) fuer SET/RESET der Sitzung, sonst ()
+sub _session_set {
+    my ( $pg, $sess, $u ) = @_;
+    my $name = qr/(?:"[^"]+"|'[^']+'|[\w.-]+)/;
+    my $bare = sub { my ($x) = @_; $x =~ s/\A["']|["']\z//g; return $x };
+    my $sessu = $sess->{session_user} // $sess->{user};
+    if ( $u =~ /\A(?:SET (?:SESSION )?ROLE (?:TO |= )?($name)|RESET ROLE)\z/i ) {
+        my $r = defined $1 ? $bare->($1) : undef;
+        my $tag = defined $r ? 'SET' : 'RESET';
+        if ( !defined $r || ( uc $r eq 'NONE' && $1 !~ /\A["']/ ) ) { $sess->{user} = $sessu; return ( $tag, 1 ) }
+        return _err(qq{role "$r" does not exist}) unless _role( $pg, $r );
+        return _err(qq{permission denied to set role "$r"})
+            unless _is_super( $pg, $sessu ) || grep { $_ eq $r } _memberships( $pg, $sessu );
+        $sess->{user} = $r;
+        return ( $tag, 1 );
+    }
+    if ( $u =~ /\A(?:SET (?:SESSION )?SESSION AUTHORIZATION (?:($name)|DEFAULT)|RESET SESSION AUTHORIZATION)\z/i ) {
+        my $r = defined $1 ? $bare->($1) : $sess->{auth} // $sess->{user};
+        my $tag = $u =~ /\ARESET/i ? 'RESET' : 'SET';
+        return _err(qq{role "$r" does not exist}) unless _role( $pg, $r );
+        return _err(qq{permission denied to set session authorization "$r"})
+            unless $r eq ( $sess->{auth} // $sess->{user} ) || _is_super( $pg, $sess->{auth} // $sess->{user} );
+        @{$sess}{qw( session_user user )} = ( $r, $r );
+        return ( $tag, 1 );
+    }
+    return _gap($u) if $u =~ /\ASET LOCAL /i;    # Transaktionen sind nicht nachgebildet
+    return _gap($u) if $u =~ /\ASET (?:SESSION )?(?:TIME ZONE|NAMES|TRANSACTION|SESSION CHARACTERISTICS|CONSTRAINTS|XML OPTION)\b/i;
+    my ( $k, $v );
+    if ( $u =~ /\ASET (?:SESSION )?([\w.]+) ?(?:=|TO) ?(?:'([^']*)'|([\w.+-]+))\z/i ) { ( $k, $v ) = ( lc $1, $2 // $3 ) }
+    elsif ( $u =~ /\ARESET ([\w.]+)\z/i ) { ( $k, $v ) = ( lc $1, undef ) }
+    elsif ( $u =~ /\ASET\b|\ARESET\b/i ) { return _gap($u) }
+    else { return () }
+    if ( $k eq 'all' && $u =~ /\ARESET/i ) { delete $sess->{set}; return ( 'RESET', 1 ) }
+    return _gap($u) if $k =~ /\./;    # Platzhalter fuer Erweiterungen
+    return _err(qq{unrecognized configuration parameter "$k"}) unless $GUC{$k} || exists( ( $pg->{settings} || {} )->{$k} );
+    my $ctx = $CONTEXT{$k} // return _gap($u);
+    return _err(qq{parameter "$k" cannot be changed without restarting the server}) if $ctx eq 'postmaster';
+    return _err(qq{parameter "$k" cannot be changed now}) if $ctx eq 'sighup';
+    return _err(qq{permission denied to set parameter "$k"}) if $ctx eq 'superuser' && !_is_super( $pg, $sess->{user} );
+    my $tag = $u =~ /\ARESET/i ? 'RESET' : 'SET';
+    if ( !defined $v || ( !defined $2 && lc $v eq 'default' ) ) { delete $sess->{set}{$k}; return ( $tag, 1 ) }
+    my $g = $GUC{$k} || return _gap($u);
+    my $t = $g->{vartype} // '';
+    if ( $t eq 'integer' ) {
+        my $n = $v =~ /\A-?\d+\z/ ? $v : length( $g->{unit} // '' ) ? _guc_base( $k, $v ) : undef;
+        return _err(qq{invalid value for parameter "$k": "$v"}) unless defined $n && $n =~ /\A-?\d+\z/;
+        $sess->{set}{$k} = 0 + $n;
+    }
+    elsif ( $t eq 'bool' ) {
+        my $b = _norm_val($v);
+        return _gap($u) unless $b eq 'on' || $b eq 'off';
+        $sess->{set}{$k} = $b;
+    }
+    elsif ( $t eq 'enum' ) {
+        my $e = lc $v;
+        my $ok = $SESSION_ENUM{$k} or return _gap($u);
+        $e = 'on' if $k eq 'synchronous_commit' && _norm_val($e) eq 'on';
+        $e = 'off' if $k eq 'synchronous_commit' && _norm_val($e) eq 'off';
+        return _gap($u) unless grep { $_ eq $e } @$ok;
+        $sess->{set}{$k} = $e;
+    }
+    else { return _gap($u) }
+    return ( $tag, 1 );
 }
 
 sub _gap { my ($st) = @_; push @GAPS, "psql: $st"; return ( '', 0 ) }
@@ -3142,9 +3440,9 @@ sub _select {
         die "gap\n" unless @items == 1 && @src == 1;
         my $s = $src[0];
         my ($v) = lc( $s->{name} =~ s/\Apg_catalog\.//r );
-        my @c = $s->{args} || $v =~ /\Apg_(?:stat_replication|stat_wal_receiver|stat_archiver)\z/
-            ? @{ $COL_ORDER{ $s->{args} ? 'pg_ls_waldir' : $v } || [ sort keys %{ $s->{cols} } ] }
-            : grep { !/\A_/ } sort keys %{ $s->{rows}[0] // {} };
+        # Spalten in der Reihenfolge des Katalogs; eine davon ohne Nachbildung ist beim Auswerten eine Luecke
+        my $co = $COL_ORDER{ $s->{args} ? 'pg_ls_waldir' : $v };
+        my @c = $co ? @$co : grep { !/\A_/ } sort keys %{ $s->{rows}[0] // {} };
         my $p = $items[0][0][1];
         @items = map { [ [ col => $p, $_, undef ], undef ] } @c;
     }
@@ -3265,7 +3563,8 @@ sub _select {
     }
     splice @out, 0, $offset if defined $offset;
     splice @out, $limit if defined $limit && @out > $limit;
-    return _table( $sess, \@hdr, [ map { $_->[0] } @out ], types => [ map { _ty( $env, $_->[0] ) } @items ] );
+    return _table( $sess, \@hdr, [ map { [ map { _is_oid($_) ? ( /\A\x01[^\x01\x02]*\x02(\d+)\z/ ? $1 : die "gap\n" ) : $_ } @{ $_->[0] } ] } @out ],
+        types => [ map { _ty( $env, $_->[0] ) } @items ] );
 }
 
 sub _meta {

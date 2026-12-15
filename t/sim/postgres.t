@@ -238,6 +238,8 @@ subtest 'VACUUM und autovacuum' => sub {
     ( $o, $ok, $gap ) = sh( db1 => q{sudo -u postgres psql -d appdb -At -c "select count(*) from pg_default_acl"} );
     like( $o, qr/\A\d+\z/, 'pg_default_acl ist eine Sicht' ) or diag "$o / " . ( $gap // '' );
     ( $o, $ok, $gap ) = sh( db1 => q{sudo -u postgres psql -d appdb -At -c "select r.rolname, m.rolname from pg_auth_members am join pg_roles r on r.oid = am.roleid limit 1"} );
+    like( $o, qr/\AERROR:  missing FROM-clause entry for table "m"\nLINE 1: /, 'Alias ohne Quelle (m): echter Fehler wie PostgreSQL 15' );
+    ( $o, $ok, $gap ) = sh( db1 => q{sudo -u postgres psql -d appdb -At -c "select r.rolname from pg_auth_members am join pg_roles r on r.oid = am.roleid limit 1"} );
     ok( $ok || $gap, 'pg_auth_members JOIN pg_roles laeuft (oder ist leer)' ) or diag $o;
 
     ( $o, $ok, $gap ) = sh( db1 => q{sudo -u postgres psql -d appdb -c "select relname, reltuples from pg_stat_user_tables"} );
