@@ -1,0 +1,37 @@
+---
+class: standard
+completed: 2026-12-15T08:21:51Z
+created: 2026-12-15T05:13:38Z
+id: 134
+priority: low
+started: 2026-12-15T07:22:16Z
+status: done
+tags:
+- simulator
+- bug
+title: 'Linux simulator: wget query-string file names, --spider on nginx files, Forgejo
+  wget path wording, Http::listens 127/8, default-port services missing in ss'
+updated: 2026-12-15T08:21:51Z
+---
+
+Leftovers from k130, checked against GNU Wget 1.21.3: _wget_http drops the query string from the saved file name (real wget saves query?query=up; the merged nginx/Monitoring path already does it); --spider on the nginx static-file path lacks "Spider mode enabled." and on 404 prints ERROR instead of "Remote file does not exist -- broken link!!!"; the Forgejo wget path uses BusyBox wording (wget: can't connect to remote host) and a one-line lookup failure; Http::listens still treats every 127/8 address alike (only _tcp_probe was narrowed); services known only by a default port in %SVC_PORT (sshd, postgres, resolved, ...) count for connection probes but do not appear in ss; Prometheus/Alertmanager wget -S and --spider are a gap since their response headers are not modelled; systemd-resolved LLMNR on TCP 5355 unmodelled (Debian default unverified). Code: Sim/Linux.pm.
+
+2026-12-15 07:23 Start: worktree k134-wget on ecc3869; reading _wget/_wget_http/_tcp_probe/Http::listens/_ss.
+
+2026-12-15 07:30 Verified in bookworm container (wget 1.21.3, --network none): saved names keep the query (query?query=up, /?a=b and /dir/?a=b -> index.html?a=b); --spider prints 'Spider mode enabled. Check if remote file exists.' first, 404 -> 'Remote file does not exist -- broken link!!!' rc 8, text/html 200 -> 'Remote file exists and could contain further links,/but recursion is disabled -- not retrieving.', other types 'Remote file exists.'; 401 -> blank line + 'Username/Password Authentication Failed.' rc 6. Loopback: a listener bound to 127.0.0.1 refuses 127.0.0.2 and 127.0.1.1, 127.0.0.53 only takes 127.0.0.53 (exact address match, not 'any 127 reaches 127.0.0.1' as _tcp_probe has since k130).
+
+2026-12-15 07:37 Items 1-4 done in worktree (red first: t/sim/wget_spider_forgejo.t, 27 of 41 red before): _wget_name keeps the query (Http path and old nginx path, /dir/?a=b -> index.html?a=b), _wget_failed (401 -> rc 6 'Username/Password Authentication Failed.', --spider -> broken link, else ERROR rc 8), _wget_exists (text/html -> 'could contain further links'), spider line also on refused/unknown-host paths; Forgejo wget via _fj_wget in GNU wording (stamp from device clock, Resolving/Connecting, -S after 'awaiting response', rc 4/6/8), client device is Debian (Git.pm: git 2.39 Debian 12; the wget that runs is the client's) so GNU, not BusyBox; Http::listens and _tcp_probe: exact address in 127/8 (container: 127.0.0.1 listener refuses 127.0.0.2). Changed claim: linux_messung.t:262 (spider on index.html is HTML wording now). Next: ss for %SVC_PORT services, LLMNR.
+
+2026-12-15 07:48 Punkt 5: ss zeigt laufende Dienste, die nur ueber %SVC_PORT lauschen, wo ihr Bild in bookworm-Containern geprueft ist (neue Tabelle %SVC_SS: prometheus *:9090, prometheus-node-exporter/node_exporter *:9100, alertmanager *:9093+*:9094, dnsmasq 0.0.0.0/[::]:53 Rueckstau 32, sshd als Unit sshd wie ssh); Auswahl aus _listeners nach _svc_defaults gezogen, damit ss und Proben dieselben Dienste sehen; exec mit Argumenten bekommt keine geratene Zeile. alertmanager 9094 ist damit auch fuer Proben offen (wie real). Ungepruefte (postgres, gunicorn, named, unbound, postfix, dovecot, apache2, grafana) bleiben ohne ss-Zeile. Test t/sim/ss_default_ports.t (11 rot vorher, 14/14 gruen).
+
+2026-12-15 07:53 Punkt 7: im bookworm-Container (systemd-resolved 252 aus den Debs, ohne resolved.conf = Vorgaben, Debians Datei hat nur #LLMNR=yes) lauscht resolved auf TCP 0.0.0.0:5355 und [::]:5355 (Rueckstau 4096) neben 127.0.0.53%lo:53 und 127.0.0.54:53; Prozess systemd-resolve, fd 16/10/18/12. Modelliert: 5355 in %SVC_PORT systemd-resolved, die vier Zeilen in ss; _listeners streift %lo ab. Tests in t/sim/ss_default_ports.t (5 rot vorher, 21/21 gruen).
+
+2026-12-15 07:55 Punkt 6: Prometheus/Alertmanager wget -S/--spider bleiben benannte Luecke — Monitoring::http liefert nur Rumpf und Status, keine Kopfzeilen; nachbilden hiesse je Endpunkt (~14, beide Dienste, auch Fehlerstatus) einen geprueften Kopfsatz plus eine Vertragsaenderung in Monitoring.pm. fertig zur Pruefung: prove -lr t/sim/ t/world_wget.t t/world.t gruen (80 Dateien, 2884 Tests; t/sim/denken_vectors.t uebersprungen, HOLMGANG_DENKEN_VECTORS nicht gesetzt). Geaenderte Behauptung: t/sim/linux_messung.t:262 (--spider auf index.html: HTML-Wortlaut von GNU Wget statt 'Remote file exists.'). Neue Tests: t/sim/wget_spider_forgejo.t, t/sim/ss_default_ports.t. Nicht committet.
+
+2026-12-15 08:08 Committed as f7447f9 on branch k134-wget, rebased onto k133-redis (95e75e2). Not on main yet.
+
+2026-12-15 08:17 Vollsuite auf dem Kettenkopf f7447f9 (k132, k93 T2, k105, k133, k134) grün: Files=145, Tests=4861, PASS; übersprungen nur die drei Umgebungs-Tests. Wartet auf ff-merge von main.
+
+2026-12-15 08:21 Landed on main as f7447f9.
+
+Landed on main as f7447f9
