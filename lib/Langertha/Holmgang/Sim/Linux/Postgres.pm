@@ -31,6 +31,7 @@ C<services> (name in C<postgres.service>).
     service:   postgresql@15-main
     cluster:   15/main
     port:      5432
+    pooler_port: 6432                                  # a connection pooler listens here: psql to it is a gap
     conf:      /etc/postgresql/15/main/postgresql.conf
     auto_conf: /var/lib/postgresql/15/main/postgresql.auto.conf
     hba:       /etc/postgresql/15/main/pg_hba.conf
@@ -42,7 +43,8 @@ C<services> (name in C<postgres.service>).
     members:   { app_rw: [ alice ] }
     databases: { appdb: { owner: app_owner, size: 7653kB, oid: 16384 } }   # size: pg_database_size
     schemas:   { appdb.app: { owner: app_owner, oid: 16385 } }
-    tables:    { appdb.app.orders: { owner: app_owner, n_live_tup: 1200, n_dead_tup: 0, size: 80M, reloptions: [], oid: 16386 } }
+    tables:    { appdb.app.orders: { owner: app_owner, n_live_tup: 1200, n_dead_tup: 0, size: 80M, reloptions: [], oid: 16386,
+                                     columns: [ "id bigint", "email character varying(200)" ] } }   # name and type per column
     grants:    { "table:appdb.app.orders": { report: [SELECT] }, "schema:appdb.app": {…}, "database:appdb": {…} }
     default_acl: [ { role: app_owner, schema: app, db: appdb, on: tables, grantee: report, privs: [SELECT] } ]
     slots:     { replica_a: { type: physical, active: true, active_pid: 3121, retained: 64M,
@@ -60,16 +62,24 @@ B<Commands>: C<psql> (C<-U>, C<-d>, C<-h>, C<-p>, C<-c> and C<-f FILE> repeatabl
 C<-A>, C<-x>, C<-X>, C<-q>, C<-l>, C<-v ON_ERROR_STOP=1>; without C<-c>/C<-f> the SQL on stdin
 (heredoc, pipe, C<< < file >>); user from C<sudo -u>/C<su>; a file comes from C<files> of the
 device, relative to the working directory; C<-f> and stdin run statement by statement and go on after an
-error, which C<-f> prefixes with C<psql:FILE:LINE:>), within it SQL
+error, which C<-f> prefixes with C<psql:FILE:LINE:>); a file the user may not read is C<FILE: Permission denied>,
+with the prefix C<psql: error:> only as the first action), within it SQL
 and C<\du>, C<\dp>, C<\ddp>, C<\l>, C<\dn>, C<\dt>, C<\d[+] table> (columns from
-C<columns>, options), C<\c>, C<\conninfo>;
+C<columns>, options), C<\dx[+]> (installed is C<plpgsql>), C<\df[+]> (no own functions; a pattern
+that can match a built-in one is a gap), C<\c>, C<\conninfo>. Like psql, every aligned table (also
+C<-t>, C<-x>, a meta listing) is followed by a blank line when more output follows; C<-A> is not.
+The blank line psql writes after the last table is not modelled;
 C<pg_lsclusters>, C<pg_ctlcluster VER NAME start|stop|restart|reload|status>.
 
 B<SQL subset>: C<SELECT> over the views C<pg_stat_activity>,
 C<pg_replication_slots>, C<pg_stat_replication>, C<pg_stat_wal_receiver> (a primary: no row),
 C<pg_stat_archiver>, C<pg_ls_waldir()> (16 MB segments of C<wal>; superuser or C<pg_monitor>), C<pg_stat_user_tables>, C<pg_settings>,
 C<pg_roles>, C<pg_hba_file_rules>, C<pg_database> (C<datallowconn>, C<datacl>), C<pg_tables>, C<pg_class>,
-C<pg_file_settings> (every line of the files, C<applied>), C<pg_authid> (superuser only) and real
+C<pg_file_settings> (every line of the files, C<applied>), C<pg_authid> (superuser only),
+C<pg_available_extensions> (the 47 of the Debian package), C<pg_policy> and C<pg_db_role_setting> (no
+rows), C<pg_locks> (the locks of the query itself), C<pg_proc> (names only),
+C<information_schema.columns> (from C<columns>) and C<information_schema.role_table_grants>
+(from C<owner> and C<grants>, visible as in PostgreSQL), and real
 tables (only C<count(*)>), with one C<[INNER|LEFT] JOIN … ON>, C<WHERE>, C<GROUP BY>, C<HAVING>,
 C<DISTINCT>, C<ORDER BY>, C<LIMIT>, C<OFFSET>. Expressions are typed as in PostgreSQL 15 (C<+ - * / %>
 with integer division, C<||>, comparisons, C<LIKE>, C<IN>, C<BETWEEN>, C<IS [NOT] NULL>, casts C<::type>
@@ -101,6 +111,8 @@ B<Session> (until the end of the psql call): C<SET ROLE>, C<RESET ROLE>, C<SET S
 AUTHORIZATION> (the authenticated user must be superuser), C<SET param = value>, C<RESET param>,
 C<SHOW> (also C<role>, C<session_authorization>, C<is_superuser>); C<current_user>, C<session_user>,
 the permission checks, C<current_setting> and C<pg_settings> (C<source> C<session>) follow.
+C<pg_settings> fills C<sourcefile>/C<sourceline> only for a superuser or a member of
+C<pg_read_all_settings> or C<pg_monitor>, and never for source C<session>.
 Settings with context C<user> or C<superuser> can be set; integers with units, booleans and the
 enums C<synchronous_commit>, C<password_encryption>; anything else (C<SET LOCAL>, C<SET TIME ZONE>,
 another enum) is a gap.
@@ -108,6 +120,12 @@ another enum) is a gap.
 B<OIDs>: an C<oid> column shows the number from C<oid> of the object in the state, or the fixed one
 of initdb (role C<postgres> 10, database C<postgres> 5, schema C<public> 2200 …); without one,
 showing it is a gap. Joins (C<r.oid = c.relowner>) and C<::regrole>/C<::regclass> work by name.
+Ordering by an OID (C<ORDER BY>, C<< < >>, C<< > >>, C<BETWEEN>, also C<::regrole>/C<::regclass>) needs the
+numbers of all rows involved; without them it is a gap. Rows a catalog has beyond the state
+(system relations in C<information_schema>, locks of other sessions, overloads in C<pg_proc>) make
+the query a gap when they survive C<WHERE>; C<AND>/C<OR> decide without a side that would be a gap
+when the other side decides. C<pg_typeof> names the C<information_schema> domains
+(C<sql_identifier>, C<cardinal_number>, C<character_data>, C<yes_or_no>).
 C<pg_hba_file_rules> parses the file like PostgreSQL 15: C<address>/C<netmask> apart,
 C<options>, and C<error> for a broken line (other columns NULL); C<settings.ssl> (default C<on>)
 decides about C<hostssl>. C<pg_stat_activity> shows the sessions of other roles to a role without
@@ -170,10 +188,14 @@ our %CONTEXT = (
 # Nachbildung, ist das eine Luecke. Kuerzel: %TCODE; '?' ein Typ, mit dem hier nicht gerechnet wird.
 our %TCODE = ( i2 => 'smallint', i4 => 'integer', i8 => 'bigint', num => 'numeric', f4 => 'real', f8 => 'double precision',
     text => 'text', name => 'name', bool => 'boolean', ts => 'timestamp with time zone', lsn => 'pg_lsn', inet => 'inet',
-    oid => 'oid', xid => 'xid', iv => 'interval', ch => '"char"', 'text[]' => 'text[]', 'acl[]' => 'aclitem[]', '?' => undef );
+    oid => 'oid', xid => 'xid', iv => 'interval', ch => '"char"', 'text[]' => 'text[]', 'acl[]' => 'aclitem[]', 'oid[]' => 'oid[]', '?' => undef,
+    sqlid => 'name', card => 'integer', chd => 'character varying', yn => 'character varying' );
+# Domaenen von information_schema: gerechnet wird mit dem Basistyp, pg_typeof nennt die Domaene
+our %TDOMAIN = ( sqlid => 'information_schema.sql_identifier', card => 'information_schema.cardinal_number',
+    chd => 'information_schema.character_data', yn => 'information_schema.yes_or_no' );
 # Zahlentypen nach Rang (wie die implizite Umwandlung von PostgreSQL)
 our %NUMT = ( smallint => 1, integer => 2, bigint => 3, numeric => 4, real => 5, 'double precision' => 6 );
-our ( %COLS, %COL_ORDER );
+our ( %COLS, %COL_ORDER, %DOMAIN );
 for my $l ( split /\n/, <<'EOT' ) {
 pg_stat_activity datid=oid datname=name pid=i4 leader_pid=i4 usesysid=oid usename=name application_name=text client_addr=inet client_hostname=text client_port=i4 backend_start=ts xact_start=ts query_start=ts state_change=ts wait_event_type=text wait_event=text state=text backend_xid=xid backend_xmin=xid query_id=i8 query=text backend_type=text
 pg_stat_user_tables relid=oid schemaname=name relname=name seq_scan=i8 seq_tup_read=i8 idx_scan=i8 idx_tup_fetch=i8 n_tup_ins=i8 n_tup_upd=i8 n_tup_del=i8 n_tup_hot_upd=i8 n_live_tup=i8 n_dead_tup=i8 n_mod_since_analyze=i8 n_ins_since_vacuum=i8 last_vacuum=ts last_autovacuum=ts last_analyze=ts last_autoanalyze=ts vacuum_count=i8 autovacuum_count=i8 analyze_count=i8 autoanalyze_count=i8
@@ -193,11 +215,146 @@ pg_database oid=oid datname=name datdba=oid encoding=i4 datlocprovider=ch datist
 pg_tables schemaname=name tablename=name tableowner=name tablespace=name hasindexes=bool hasrules=bool hastriggers=bool rowsecurity=bool
 pg_hba_file_rules line_number=i4 type=text database=text[] user_name=text[] address=text netmask=text auth_method=text options=text[] error=text
 pg_class oid=oid relname=name relnamespace=oid reltype=oid reloftype=oid relowner=oid relam=oid relfilenode=oid reltablespace=oid relpages=i4 reltuples=f4 relallvisible=i4 reltoastrelid=oid relhasindex=bool relisshared=bool relpersistence=ch relkind=ch relnatts=i2 relchecks=i2 relhasrules=bool relhastriggers=bool relhassubclass=bool relrowsecurity=bool relforcerowsecurity=bool relispopulated=bool relreplident=ch relispartition=bool relrewrite=oid relfrozenxid=xid relminmxid=xid relacl=acl[] reloptions=text[] relpartbound=?
+pg_available_extensions name=name default_version=text installed_version=text comment=text
+information_schema.columns table_catalog=sqlid table_schema=sqlid table_name=sqlid column_name=sqlid ordinal_position=card column_default=chd is_nullable=yn data_type=chd character_maximum_length=card character_octet_length=card numeric_precision=card numeric_precision_radix=card numeric_scale=card datetime_precision=card interval_type=chd interval_precision=card character_set_catalog=sqlid character_set_schema=sqlid character_set_name=sqlid collation_catalog=sqlid collation_schema=sqlid collation_name=sqlid domain_catalog=sqlid domain_schema=sqlid domain_name=sqlid udt_catalog=sqlid udt_schema=sqlid udt_name=sqlid scope_catalog=sqlid scope_schema=sqlid scope_name=sqlid maximum_cardinality=card dtd_identifier=sqlid is_self_referencing=yn is_identity=yn identity_generation=chd identity_start=chd identity_increment=chd identity_maximum=chd identity_minimum=chd identity_cycle=yn is_generated=chd generation_expression=chd is_updatable=yn
+information_schema.role_table_grants grantor=sqlid grantee=sqlid table_catalog=sqlid table_schema=sqlid table_name=sqlid privilege_type=chd is_grantable=yn with_hierarchy=yn
+pg_policy oid=oid polname=name polrelid=oid polcmd=ch polpermissive=bool polroles=oid[] polqual=? polwithcheck=?
+pg_db_role_setting setdatabase=oid setrole=oid setconfig=text[]
+pg_locks locktype=text database=oid relation=oid page=i4 tuple=i2 virtualxid=text transactionid=xid classid=oid objid=oid objsubid=i2 virtualtransaction=text pid=i4 mode=text granted=bool fastpath=bool waitstart=ts
+pg_proc oid=oid proname=name pronamespace=oid proowner=oid prolang=oid procost=f4 prorows=f4 provariadic=oid prosupport=? prokind=ch prosecdef=bool proleakproof=bool proisstrict=bool proretset=bool provolatile=ch proparallel=ch pronargs=i2 pronargdefaults=i2 prorettype=oid proargtypes=? proallargtypes=oid[] proargmodes=? proargnames=text[] proargdefaults=? protrftypes=oid[] prosrc=text probin=text prosqlbody=? proconfig=text[] proacl=acl[]
 EOT
     my ( $v, @c ) = split ' ', $l;
     $COL_ORDER{$v} = [ map { ( split /=/ )[0] } @c ];
     $COLS{$v} = { map { my ( $n, $t ) = split /=/; ( $n => $TCODE{$t} ) } @c };
+    $DOMAIN{$v} = { map { my ( $n, $t ) = split /=/; $TDOMAIN{$t} ? ( $n => $TDOMAIN{$t} ) : () } @c };
 }
+
+# pg_available_extensions von PostgreSQL 15 (Debian, contrib im Paket): Name, Version, Beschreibung.
+# Installiert ist in jeder Datenbank nur plpgsql (initdb); CREATE EXTENSION ist nicht nachgebildet.
+our @EXTENSIONS = map { [ split /\t/ ] } split /\n/, <<'EOT';
+adminpack	2.1	administrative functions for PostgreSQL
+amcheck	1.3	functions for verifying relation integrity
+autoinc	1.0	functions for autoincrementing fields
+bloom	1.0	bloom access method - signature file based index
+btree_gin	1.3	support for indexing common datatypes in GIN
+btree_gist	1.7	support for indexing common datatypes in GiST
+citext	1.6	data type for case-insensitive character strings
+cube	1.5	data type for multidimensional cubes
+dblink	1.2	connect to other PostgreSQL databases from within a database
+dict_int	1.0	text search dictionary template for integers
+dict_xsyn	1.0	text search dictionary template for extended synonym processing
+earthdistance	1.1	calculate great-circle distances on the surface of the Earth
+file_fdw	1.0	foreign-data wrapper for flat file access
+fuzzystrmatch	1.1	determine similarities and distance between strings
+hstore	1.8	data type for storing sets of (key, value) pairs
+insert_username	1.0	functions for tracking who changed a table
+intagg	1.1	integer aggregator and enumerator (obsolete)
+intarray	1.5	functions, operators, and index support for 1-D arrays of integers
+isn	1.2	data types for international product numbering standards
+lo	1.1	Large Object maintenance
+ltree	1.2	data type for hierarchical tree-like structures
+moddatetime	1.0	functions for tracking last modification time
+old_snapshot	1.0	utilities in support of old_snapshot_threshold
+pageinspect	1.11	inspect the contents of database pages at a low level
+pg_buffercache	1.3	examine the shared buffer cache
+pg_freespacemap	1.2	examine the free space map (FSM)
+pg_prewarm	1.2	prewarm relation data
+pg_stat_statements	1.10	track planning and execution statistics of all SQL statements executed
+pg_surgery	1.0	extension to perform surgery on a damaged relation
+pg_trgm	1.6	text similarity measurement and index searching based on trigrams
+pg_visibility	1.2	examine the visibility map (VM) and page-level visibility info
+pg_walinspect	1.0	functions to inspect contents of PostgreSQL Write-Ahead Log
+pgcrypto	1.3	cryptographic functions
+pgrowlocks	1.2	show row-level locking information
+pgstattuple	1.5	show tuple-level statistics
+plpgsql	1.0	PL/pgSQL procedural language
+postgres_fdw	1.1	foreign-data wrapper for remote PostgreSQL servers
+refint	1.0	functions for implementing referential integrity (obsolete)
+seg	1.4	data type for representing line segments or floating-point intervals
+sslinfo	1.2	information about SSL certificates
+tablefunc	1.0	functions that manipulate whole tables, including crosstab
+tcn	1.0	Triggered change notifications
+tsm_system_rows	1.0	TABLESAMPLE method which accepts number of rows as a limit
+tsm_system_time	1.0	TABLESAMPLE method which accepts time in milliseconds as a limit
+unaccent	1.1	text search dictionary that removes accents
+uuid-ossp	1.1	generate universally unique identifiers (UUIDs)
+xml2	1.1	XPath querying and XSLT
+EOT
+
+# Relationen in pg_catalog und information_schema, die information_schema.columns und
+# role_table_grants zeigen (PostgreSQL 15, Superuser). Ihre Spalten und Rechte sind nicht
+# nachgebildet: eine Zeile davon im Ergebnis ist eine Luecke.
+our @SYS_RELS = split ' ', <<'EOT';
+information_schema._pg_foreign_data_wrappers information_schema._pg_foreign_servers
+information_schema._pg_foreign_table_columns information_schema._pg_foreign_tables
+information_schema._pg_user_mappings information_schema.administrable_role_authorizations
+information_schema.applicable_roles information_schema.attributes information_schema.character_sets
+information_schema.check_constraint_routine_usage information_schema.check_constraints
+information_schema.collation_character_set_applicability information_schema.collations
+information_schema.column_column_usage information_schema.column_domain_usage
+information_schema.column_options information_schema.column_privileges information_schema.column_udt_usage
+information_schema.columns information_schema.constraint_column_usage
+information_schema.constraint_table_usage information_schema.data_type_privileges
+information_schema.domain_constraints information_schema.domain_udt_usage information_schema.domains
+information_schema.element_types information_schema.enabled_roles
+information_schema.foreign_data_wrapper_options information_schema.foreign_data_wrappers
+information_schema.foreign_server_options information_schema.foreign_servers
+information_schema.foreign_table_options information_schema.foreign_tables
+information_schema.information_schema_catalog_name information_schema.key_column_usage
+information_schema.parameters information_schema.referential_constraints information_schema.role_column_grants
+information_schema.role_routine_grants information_schema.role_table_grants information_schema.role_udt_grants
+information_schema.role_usage_grants information_schema.routine_column_usage
+information_schema.routine_privileges information_schema.routine_routine_usage
+information_schema.routine_sequence_usage information_schema.routine_table_usage information_schema.routines
+information_schema.schemata information_schema.sequences information_schema.sql_features
+information_schema.sql_implementation_info information_schema.sql_parts information_schema.sql_sizing
+information_schema.table_constraints information_schema.table_privileges information_schema.tables
+information_schema.transforms information_schema.triggered_update_columns information_schema.triggers
+information_schema.udt_privileges information_schema.usage_privileges information_schema.user_defined_types
+information_schema.user_mapping_options information_schema.user_mappings information_schema.view_column_usage
+information_schema.view_routine_usage information_schema.view_table_usage information_schema.views
+pg_catalog.pg_aggregate pg_catalog.pg_am pg_catalog.pg_amop pg_catalog.pg_amproc pg_catalog.pg_attrdef
+pg_catalog.pg_attribute pg_catalog.pg_auth_members pg_catalog.pg_authid
+pg_catalog.pg_available_extension_versions pg_catalog.pg_available_extensions
+pg_catalog.pg_backend_memory_contexts pg_catalog.pg_cast pg_catalog.pg_class pg_catalog.pg_collation
+pg_catalog.pg_config pg_catalog.pg_constraint pg_catalog.pg_conversion pg_catalog.pg_cursors
+pg_catalog.pg_database pg_catalog.pg_db_role_setting pg_catalog.pg_default_acl pg_catalog.pg_depend
+pg_catalog.pg_description pg_catalog.pg_enum pg_catalog.pg_event_trigger pg_catalog.pg_extension
+pg_catalog.pg_file_settings pg_catalog.pg_foreign_data_wrapper pg_catalog.pg_foreign_server
+pg_catalog.pg_foreign_table pg_catalog.pg_group pg_catalog.pg_hba_file_rules pg_catalog.pg_ident_file_mappings
+pg_catalog.pg_index pg_catalog.pg_indexes pg_catalog.pg_inherits pg_catalog.pg_init_privs
+pg_catalog.pg_language pg_catalog.pg_largeobject pg_catalog.pg_largeobject_metadata pg_catalog.pg_locks
+pg_catalog.pg_matviews pg_catalog.pg_namespace pg_catalog.pg_opclass pg_catalog.pg_operator
+pg_catalog.pg_opfamily pg_catalog.pg_parameter_acl pg_catalog.pg_partitioned_table pg_catalog.pg_policies
+pg_catalog.pg_policy pg_catalog.pg_prepared_statements pg_catalog.pg_prepared_xacts pg_catalog.pg_proc
+pg_catalog.pg_publication pg_catalog.pg_publication_namespace pg_catalog.pg_publication_rel
+pg_catalog.pg_publication_tables pg_catalog.pg_range pg_catalog.pg_replication_origin
+pg_catalog.pg_replication_origin_status pg_catalog.pg_replication_slots pg_catalog.pg_rewrite
+pg_catalog.pg_roles pg_catalog.pg_rules pg_catalog.pg_seclabel pg_catalog.pg_seclabels pg_catalog.pg_sequence
+pg_catalog.pg_sequences pg_catalog.pg_settings pg_catalog.pg_shadow pg_catalog.pg_shdepend
+pg_catalog.pg_shdescription pg_catalog.pg_shmem_allocations pg_catalog.pg_shseclabel
+pg_catalog.pg_stat_activity pg_catalog.pg_stat_all_indexes pg_catalog.pg_stat_all_tables
+pg_catalog.pg_stat_archiver pg_catalog.pg_stat_bgwriter pg_catalog.pg_stat_database
+pg_catalog.pg_stat_database_conflicts pg_catalog.pg_stat_gssapi pg_catalog.pg_stat_progress_analyze
+pg_catalog.pg_stat_progress_basebackup pg_catalog.pg_stat_progress_cluster pg_catalog.pg_stat_progress_copy
+pg_catalog.pg_stat_progress_create_index pg_catalog.pg_stat_progress_vacuum
+pg_catalog.pg_stat_recovery_prefetch pg_catalog.pg_stat_replication pg_catalog.pg_stat_replication_slots
+pg_catalog.pg_stat_slru pg_catalog.pg_stat_ssl pg_catalog.pg_stat_subscription
+pg_catalog.pg_stat_subscription_stats pg_catalog.pg_stat_sys_indexes pg_catalog.pg_stat_sys_tables
+pg_catalog.pg_stat_user_functions pg_catalog.pg_stat_user_indexes pg_catalog.pg_stat_user_tables
+pg_catalog.pg_stat_wal pg_catalog.pg_stat_wal_receiver pg_catalog.pg_stat_xact_all_tables
+pg_catalog.pg_stat_xact_sys_tables pg_catalog.pg_stat_xact_user_functions pg_catalog.pg_stat_xact_user_tables
+pg_catalog.pg_statio_all_indexes pg_catalog.pg_statio_all_sequences pg_catalog.pg_statio_all_tables
+pg_catalog.pg_statio_sys_indexes pg_catalog.pg_statio_sys_sequences pg_catalog.pg_statio_sys_tables
+pg_catalog.pg_statio_user_indexes pg_catalog.pg_statio_user_sequences pg_catalog.pg_statio_user_tables
+pg_catalog.pg_statistic pg_catalog.pg_statistic_ext pg_catalog.pg_statistic_ext_data pg_catalog.pg_stats
+pg_catalog.pg_stats_ext pg_catalog.pg_stats_ext_exprs pg_catalog.pg_subscription
+pg_catalog.pg_subscription_rel pg_catalog.pg_tables pg_catalog.pg_tablespace pg_catalog.pg_timezone_abbrevs
+pg_catalog.pg_timezone_names pg_catalog.pg_transform pg_catalog.pg_trigger pg_catalog.pg_ts_config
+pg_catalog.pg_ts_config_map pg_catalog.pg_ts_dict pg_catalog.pg_ts_parser pg_catalog.pg_ts_template
+pg_catalog.pg_type pg_catalog.pg_user pg_catalog.pg_user_mapping pg_catalog.pg_user_mappings
+pg_catalog.pg_views
+EOT
 
 # Namen der eingebauten Funktionen (pg_proc, Schema pg_catalog, PostgreSQL 15). Was hier steht und nicht
 # nachgebildet ist, ist eine Luecke; was fehlt, gibt es nicht ("function … does not exist").
@@ -595,6 +752,51 @@ xml xml_in xml_is_well_formed xml_is_well_formed_content xml_is_well_formed_docu
 xmlagg xmlcomment xmlconcat2 xmlexists xmlvalidate xpath xpath_exists
 
 EOT
+
+# Funktionen von information_schema (pg_proc, PostgreSQL 15); coalesce, nullif, greatest und least
+# oben sind Sprachmittel, keine Zeilen von pg_proc
+our @ISC_FN = qw( _pg_char_max_length _pg_char_octet_length _pg_datetime_precision _pg_expandarray _pg_index_position
+    _pg_interval_type _pg_numeric_precision _pg_numeric_precision_radix _pg_numeric_scale _pg_truetypid _pg_truetypmod );
+
+# Spaltentyp wie in \d -> information_schema.columns (data_type, udt_name, Laenge, Genauigkeit), PostgreSQL 15;
+# ein Typ, der hier fehlt, laesst diese Felder offen (Luecke beim Lesen)
+our %ISC_TYPE = (
+    smallint                      => [ 'smallint', 'int2', undef, 16, 0, undef ],
+    integer                       => [ 'integer', 'int4', undef, 32, 0, undef ],
+    bigint                        => [ 'bigint', 'int8', undef, 64, 0, undef ],
+    real                          => [ 'real', 'float4', undef, 24, undef, undef ],
+    'double precision'            => [ 'double precision', 'float8', undef, 53, undef, undef ],
+    numeric                       => [ 'numeric', 'numeric', undef, undef, undef, undef ],
+    boolean                       => [ 'boolean', 'bool', undef, undef, undef, undef ],
+    text                          => [ 'text', 'text', undef, undef, undef, undef ],
+    'character varying'           => [ 'character varying', 'varchar', undef, undef, undef, undef ],
+    date                          => [ 'date', 'date', undef, undef, undef, 0 ],
+    'timestamp with time zone'    => [ 'timestamp with time zone', 'timestamptz', undef, undef, undef, 6 ],
+    'timestamp without time zone' => [ 'timestamp without time zone', 'timestamp', undef, undef, undef, 6 ],
+    interval                      => [ 'interval', 'interval', undef, undef, undef, 6 ],
+    uuid                          => [ 'uuid', 'uuid', undef, undef, undef, undef ],
+    json                          => [ 'json', 'json', undef, undef, undef, undef ],
+    jsonb                         => [ 'jsonb', 'jsonb', undef, undef, undef, undef ],
+    bytea                         => [ 'bytea', 'bytea', undef, undef, undef, undef ],
+    inet                          => [ 'inet', 'inet', undef, undef, undef, undef ],
+);
+our %ISC_ALIAS = ( int => 'integer', int4 => 'integer', int8 => 'bigint', int2 => 'smallint', bool => 'boolean', float8 => 'double precision',
+    float4 => 'real', timestamptz => 'timestamp with time zone', timestamp => 'timestamp without time zone', varchar => 'character varying' );
+
+sub _isc_type {
+    my ($t) = @_;
+    return {} unless defined $t;
+    $t = lc $t =~ s/\A\s+|\s+\z//gr;
+    my ( $len, $p, $s );
+    if    ( $t =~ /\A(character varying|varchar)\s*\((\d+)\)\z/ ) { ( $t, $len ) = ( 'character varying', $2 ) }
+    elsif ( $t =~ /\A(?:numeric|decimal)\s*\((\d+)\s*(?:,\s*(\d+))?\)\z/ ) { ( $t, $p, $s ) = ( 'numeric', $1, $2 // 0 ) }
+    my $x = $ISC_TYPE{ $ISC_ALIAS{$t} // $t } or return {};
+    my %r;
+    @r{qw( data_type udt_name character_maximum_length numeric_precision numeric_scale datetime_precision )} = @$x;
+    $r{character_maximum_length} = $len if defined $len;
+    @r{qw( numeric_precision numeric_scale )} = ( $p, $s ) if defined $p;
+    return \%r;
+}
 
 sub _bytes {
     my ($v) = @_;
@@ -996,10 +1198,18 @@ sub psql {
     $sess->{fmt} = \%fmt;
     $sess->{srv} = $srv;
     return _out( _list_dbs( $pg, $sess ) ) if $list;
+    # psql setzt nach jeder ausgerichteten Tabelle eine Leerzeile; die letzte am Ende der Ausgabe faellt weg
     my ( @out, $ok );
+    my $emit = sub {
+        my ($t) = @_;
+        push @out, $t if defined $t && length $t;
+        push @out, '' if delete $sess->{_tbl};
+    };
+    my $fin = sub { my @o = ( @out, @_ ); pop @o if @o && $o[-1] eq ''; return join "\n", @o };
     $ok = 1;
     my $stop = _norm_val( $var{ON_ERROR_STOP} // 'off' ) eq 'on';
-    for my $c (@cmds) {
+    for my $i ( 0 .. $#cmds ) {
+        my $c = $cmds[$i];
         if ( ref $c ) {    # -f DATEI oder stdin: Anweisung fuer Anweisung, nach einem Fehler weiter (ohne ON_ERROR_STOP)
             my ( $kind, $name ) = @$c;
             my $text = $name;
@@ -1007,21 +1217,26 @@ sub psql {
                 my $path = $name =~ m{\A/} ? $name : ( $ctx->{cwd} // '/root' ) . '/' . $name;
                 1 while $path =~ s{/\./|//}{/};
                 my $f = ( $dev->{files} || {} )->{$path};
-                return ( join( "\n", @out, "psql: error: $name: No such file or directory" ), 0 ) unless defined $f;
-                if ( ref $f eq 'HASH' && !defined $f->{content} ) { push @GAPS, "psql -f $name"; return ( join( "\n", @out ), 0 ) }
+                my $pre = $i ? '' : 'psql: error: ';    # nur als erste Aktion mit Vorsilbe
+                return ( $fin->("$pre$name: No such file or directory"), 0 ) unless defined $f;
+                # Leserecht des Benutzers, als der psql laeuft (Verzeichnisse auf dem Weg dorthin eingeschlossen)
+                my $rok = Langertha::Holmgang::Sim::Linux->can('_read_ok');
+                return ( $fin->("$pre$name: Permission denied"), 0 ) if $rok && !$rok->( $dev, $path );
+                if ( ref $f eq 'HASH' && !defined $f->{content} ) { push @GAPS, "psql -f $name"; return ( $fin->(), 0 ) }
                 $text = ref $f eq 'HASH' ? $f->{content} : $f;
             }
             for my $p ( _split_sql_at($text) ) {
                 my ( $st, $end ) = @$p;
                 @{$sess}{qw( query qoff )} = ( $st, 0 );    # jede Anweisung eine eigene Anfrage
                 my $g = @GAPS;
+                delete $sess->{_tbl};
                 my ( $t, $k ) = _statement( $pg, $sess, $st );
-                if ( !$k && @GAPS > $g ) { push @out, $t if defined $t && length $t; return ( join( "\n", @out ), 0 ) }
+                if ( !$k && @GAPS > $g ) { delete $sess->{_tbl}; $emit->($t); return ( $fin->(), 0 ) }
                 if ( !$k && $kind eq 'file' && defined $t ) {
                     my $line = 1 + ( () = substr( $text, 0, $end ) =~ /\n/g );
                     $t = "psql:$name:$line: $t" if $t =~ /\AERROR:/;
                 }
-                push @out, $t if defined $t && length $t;
+                $emit->($t);
                 if ( !$k && $stop ) { $ok = 0; last }
             }
             last unless $ok;
@@ -1034,13 +1249,14 @@ sub psql {
             $off = 0 if $off < 0;
             $at = $off + length $st;
             @{$sess}{qw( query qoff )} = ( $c, $off );
+            delete $sess->{_tbl};
             my ( $t, $k ) = _statement( $pg, $sess, $st );
-            push @out, $t if defined $t && length $t;
+            $emit->($t);
             if ( !$k ) { $ok = 0; last }
         }
         last unless $ok;
     }
-    return ( join( "\n", @out ), $ok );
+    return ( $fin->(), $ok );
 }
 
 sub _out { return ( $_[0], 1 ) }
@@ -1080,6 +1296,7 @@ sub _split_sql {
 sub _table {
     my ( $sess, $cols, $rows, %o ) = @_;
     my $f = $sess->{fmt} || {};
+    $sess->{_tbl} = 1 unless $f->{A};    # psql: nach einer ausgerichteten Tabelle eine Leerzeile
     my @r = map { [ map { defined $_ ? "$_" : '' } @$_ ] } @$rows;
     if ( $f->{x} ) {
         my $w = 0;
@@ -1315,6 +1532,8 @@ sub _view {
             my %line = map { $n++; /\A\s*([a-z_]+)\s*=/ ? ( $1 => $n ) : () } split /\n/, _file( $sess->{srv}, $f ) // '';
             [ $f, _conf_values( _file( $sess->{srv}, $f ) ), \%line ];
         } grep {defined} @{$pg}{qw( auto_conf conf )};
+        # sourcefile/sourceline: nur mit Leserecht auf die Einstellungen (pg_monitor schliesst pg_read_all_settings ein)
+        my $rs = _is_super( $pg, $sess->{user} ) || grep { $_ eq q{pg_read_all_settings} || $_ eq q{pg_monitor} } _memberships( $pg, $sess->{user} );
         my %all = ( %GUC, %{ $pg->{settings} || {} } );
         return [ map {
             my $k = $_;
@@ -1326,7 +1545,7 @@ sub _view {
                 vartype => $g->{vartype} // 'string', category => $g->{category}, short_desc => undef, extra_desc => undef,
                 boot_val => $g->{boot}, reset_val => _guc_base( $k, $val ), min_val => undef, max_val => undef, enumvals => undef,
                 source => defined $sv ? 'session' : $s ? 'configuration file' : 'default',
-                sourcefile => !defined $sv && $s ? $s->[0] : undef, sourceline => !defined $sv && $s ? $s->[2]{$k} : undef,
+                sourcefile => $rs && !defined $sv && $s ? $s->[0] : undef, sourceline => $rs && !defined $sv && $s ? $s->[2]{$k} : undef,
                 pending_restart => $p{$k} ? 't' : 'f' }
         } sort keys %all ];
     }
@@ -1416,6 +1635,70 @@ sub _view {
     if ( $name eq 'pg_namespace' ) {
         return [ map { my ( $d, $n ) = split /\./, $_, 2; $d eq $db ? +{ oid => _oid( $pg, namespace => $_ ), nspname => $n, nspowner => _oid( $pg, role => $pg->{schemas}{$_}{owner} // 'postgres' ),
             nspacl => _acl_text( $pg, "schema:$_", $pg->{schemas}{$_}{owner} // 'postgres' ) } : () } sort keys %{ $pg->{schemas} || {} } ];
+    }
+    # Zeilen mit _more stehen fuer Zeilen, die die Nachbildung nicht kennt (Systemrelationen, fremde
+    # Sperren, Ueberladungen): bekannt sind nur ihre Schluesselspalten; bleibt eine davon im Ergebnis,
+    # ist das eine Luecke (_select)
+    if ( $name eq 'pg_available_extensions' ) {
+        return [ map { +{ name => $_->[0], default_version => $_->[1], installed_version => $_->[0] eq 'plpgsql' ? $_->[1] : undef, comment => $_->[2] } } @EXTENSIONS ];
+    }
+    return [] if $name eq 'pg_policy' || $name eq 'pg_db_role_setting';    # CREATE POLICY, ALTER ROLE|DATABASE … SET: nicht im Zustand
+    if ( $name eq 'pg_proc' ) {    # keine eigenen Funktionen; die eingebauten nur mit Namen
+        my %lang = map { $_ => 1 } qw( coalesce nullif greatest least );
+        return [ map { +{ proname => $_, _more => 1 } } ( grep { !$lang{$_} } sort keys %BUILTIN ), @ISC_FN ];
+    }
+    if ( $name eq 'information_schema.columns' || $name eq 'information_schema.role_table_grants' ) {
+        my $super = _is_super( $pg, $sess->{user} );
+        my %en = map { $_ => 1 } _memberships( $pg, $sess->{user} );
+        my @r;
+        for my $k ( sort keys %{ $pg->{tables} || {} } ) {
+            my ( $d, $s, $t ) = split /\./, $k, 3;
+            next unless $d eq $db;
+            my $x = $pg->{tables}{$k};
+            my $owner = $x->{owner} // 'postgres';
+            my %base = ( table_catalog => $d, table_schema => $s, table_name => $t );
+            if ( $name eq 'information_schema.columns' ) {
+                # sichtbar mit Mitgliedschaft im Eigentuemer oder einem Spaltenrecht (SELECT, INSERT, UPDATE, REFERENCES)
+                next unless $super || $en{$owner} || grep { _has_priv( $pg, $sess->{user}, "table:$k", $_ ) } qw( SELECT INSERT UPDATE REFERENCES );
+                if ( ref $x->{columns} ne 'ARRAY' ) { push @r, { %base, _more => 1 }; next }
+                my $i = 0;
+                for my $c ( @{ $x->{columns} } ) {
+                    my ( $cn, $ct ) = split /\s+/, $c, 2;
+                    $i++;
+                    # Spalten wie \d sie zeigt: ohne NOT NULL und Vorgabe, keine Identitaet
+                    push @r, { %base, column_name => $cn, ordinal_position => $i, column_default => undef, is_nullable => 'YES',
+                        udt_catalog => $d, udt_schema => 'pg_catalog', is_identity => 'NO', is_generated => 'NEVER', is_updatable => 'YES', %{ _isc_type($ct) } };
+                }
+                next;
+            }
+            # role_table_grants: Rechte des Eigentuemers (alle, weitergebbar) und die vergebenen; Zeilen, deren
+            # Geber oder Empfaenger eine aktive Rolle ist (Superuser: alle)
+            my @order = qw( INSERT SELECT UPDATE DELETE TRUNCATE REFERENCES TRIGGER );
+            my $g = ( $pg->{grants} || {} )->{"table:$k"} || {};
+            for my $who ( $owner, grep { $_ ne $owner } sort keys %$g ) {
+                my %p = map { $_ eq 'ALL' ? ( map { $_ => 1 } @order ) : ( uc $_ => 1 ) } $who eq $owner ? @order : @{ $g->{$who} || [] };
+                next unless $super || $en{$owner} || $en{$who};
+                push @r, map { +{ grantor => $owner, grantee => $who, %base, privilege_type => $_, is_grantable => $who eq $owner ? 'YES' : 'NO',
+                    with_hierarchy => $_ eq 'SELECT' ? 'YES' : 'NO' } } grep { $p{$_} } @order;
+            }
+        }
+        # die Kataloge: Eigentuemer und Geber ist postgres
+        push @r, map { my ( $s, $t ) = split /\./, $_, 2; +{ table_catalog => $db, table_schema => $s, table_name => $t, _more => 1 } } @SYS_RELS
+            if $name eq 'information_schema.columns' || $super || $en{postgres};
+        return \@r;
+    }
+    if ( $name eq 'pg_locks' ) {
+        # die eigene Anfrage: AccessShareLock auf pg_locks und die virtuelle Transaktion (deren Nummer
+        # unbekannt ist); mit weiteren Quellen sperrt sie mehr
+        my $me = 9999;
+        my %none = map { $_ => undef } qw( page tuple transactionid classid objid objsubid waitstart );
+        my @r = $sess->{_nsrc} && $sess->{_nsrc} > 1 ? { pid => $me, _more => 1 }
+            : ( { %none, locktype => 'relation', database => _oid( $pg, database => $db ), relation => "\x01pg_locks\x0212073", virtualxid => undef,
+                  pid => $me, mode => 'AccessShareLock', granted => 't', fastpath => 't' },
+                { %none, locktype => 'virtualxid', database => undef, relation => undef, pid => $me, mode => 'ExclusiveLock', granted => 't', fastpath => 't' } );
+        # fremde Sitzungen: idle haelt keine Sperren, sonst sind sie unbekannt
+        push @r, map { +{ pid => $_->{pid}, _more => 1 } } grep { ( $_->{state} // '' ) ne 'idle' } _activity_rows($pg);
+        return \@r;
     }
     return undef;
 }
@@ -2082,6 +2365,14 @@ sub _cmpv {
 
 sub _ty { my ( $env, $e ) = @_; return $e->[0] eq 'lit' ? $e->[3] : $env->{ty}{ refaddr $e } }
 
+# Spalte einer Sicht mit Domaenentyp (information_schema): der Name der Domaene
+sub _domain {
+    my ( $env, $e ) = @_;
+    return undef unless $e->[0] eq 'col' && defined( my $i = $env->{res}{ refaddr $e } );
+    my $v = lc( $env->{src}[$i]{name} =~ s/\Apg_catalog\.//r );
+    return ( $DOMAIN{$v} || {} )->{ $e->[2] };
+}
+
 # unbekanntes Literal ('…', NULL) bekommt einen Typ; Fehler zeigen auf das Literal
 sub _coerce {
     my ( $n, $to ) = @_;
@@ -2325,15 +2616,24 @@ sub _ev {
         return $h->{ $e->[2] };
     }
     if ( $k eq 'and' || $k eq 'or' ) {
-        my @v = map { my $x = _ev( $_, $row, $env ); defined $x ? ( _truth($x) ? 't' : 'f' ) : undef } @{$e}[ 2, 3 ];
+        # entscheidet eine Seite (false bei AND, true bei OR), ist die andere gleich, auch wenn sie eine Luecke waere
         my $win = $k eq 'and' ? 'f' : 't';
-        return $win if grep { defined && $_ eq $win } @v;
+        my ( @v, $gap );
+        for my $x ( @{$e}[ 2, 3 ] ) {
+            my $y = eval { _ev( $x, $row, $env ) };
+            if ( my $err = $@ ) { die $err unless $err eq "gap\n"; $gap = 1; next }
+            $y = defined $y ? ( _truth($y) ? 't' : 'f' ) : undef;
+            return $win if defined $y && $y eq $win;
+            push @v, $y;
+        }
+        die "gap\n" if $gap;
         return ( grep { !defined } @v ) ? undef : $win eq 't' ? 'f' : 't';
     }
     if ( $k eq 'not' ) { my $v = _ev( $e->[2], $row, $env ); return defined $v ? ( _truth($v) ? 'f' : 't' ) : undef }
     if ( $k eq 'cmp' ) {
         my ( $a, $b ) = ( _ev( $e->[3], $row, $env ), _ev( $e->[4], $row, $env ) );
         return undef unless defined $a && defined $b;
+        _oid_order( $a, $b ) if $e->[2] ne '=' && $e->[2] ne '<>';
         my $c = _cmpt( $env->{cmpt}{ refaddr $e }, $a, $b );
         my %r = ( '=' => $c == 0, '<>' => $c != 0, '<' => $c < 0, '>' => $c > 0, '<=' => $c <= 0, '>=' => $c >= 0 );
         return $r{ $e->[2] } ? 't' : 'f';
@@ -2362,6 +2662,7 @@ sub _ev {
     if ( $k eq 'between' ) {
         my ( $v, $lo, $hi ) = map { _ev( $_, $row, $env ) } @{$e}[ 3 .. 5 ];
         return undef unless defined $v && defined $lo && defined $hi;
+        _oid_order( $v, $lo, $hi );
         my $ct = $env->{cmpt}{ refaddr $e };
         my $r = _cmpt( $ct, $v, $lo ) >= 0 && _cmpt( $ct, $v, $hi ) <= 0;
         return ( $e->[2] ? !$r : $r ) ? 't' : 'f';
@@ -2405,6 +2706,14 @@ sub _ev {
         return _fout( $op eq '+' ? $a + $b : $op eq '-' ? $a - $b : $op eq '*' ? $a * $b : $a / $b, $t );
     }
     die "gap\n";
+}
+
+# < > zwischen OIDs geht nach der Zahl: ohne bekannte Zahl (oder gegen einen Namen) eine Luecke
+sub _oid_order {
+    my (@v) = @_;
+    return unless grep { _is_oid($_) } @v;
+    for my $v (@v) { die "gap\n" unless _is_oid($v) ? $v =~ /\x02\d+\z/ : $v =~ /\A\d+\z/ }
+    return;
 }
 
 sub _agg {
@@ -2670,7 +2979,7 @@ my %LEGACY = ( pg_size_pretty => 'text', version => 'text', current_user => 'nam
         sub { my ($v) = @_; my ( $sep, @x ) = @$v; return defined $sep ? join( $sep, grep {defined} @x ) : undef } ],
 
     # Typen, Server, WAL
-    pg_typeof => [ 0, sub { my ( $e, $at ) = @_; _t1( $e, $at ); return 'regtype' }, sub { my ( $v, $e, $env ) = @_; return _ty( $env, $e->[3][0] ) } ],
+    pg_typeof => [ 0, sub { my ( $e, $at ) = @_; _t1( $e, $at ); return 'regtype' }, sub { my ( $v, $e, $env ) = @_; return _domain( $env, $e->[3][0] ) // _ty( $env, $e->[3][0] ) } ],
     pg_is_in_recovery => [ 0, sub { my ( $e, $at, $o ) = @_; _nofn( $e, $o ) if @$at; return 'boolean' }, sub { return 'f' } ],
     pg_current_wal_lsn => [ 0, sub { my ( $e, $at, $o ) = @_; _nofn( $e, $o ) if @$at; return 'pg_lsn' }, sub { return _lsn_fmt( _cur_lsn( $_[2]{pg} ) ) } ],
     pg_wal_lsn_diff => [ 0, $text_fn->( 'numeric', [qw( L L )] ), _strict( sub { my ($v) = @_; return ( _lsn( $v->[0] ) - _lsn( $v->[1] ) )->bstr } ) ],
@@ -2979,7 +3288,7 @@ sub _session_set {
         my $r = defined $1 ? $bare->($1) : $sess->{auth} // $sess->{user};
         my $tag = $u =~ /\ARESET/i ? 'RESET' : 'SET';
         return _err(qq{role "$r" does not exist}) unless _role( $pg, $r );
-        return _err(qq{permission denied to set session authorization "$r"})
+        return _err(q{permission denied to set session authorization})
             unless $r eq ( $sess->{auth} // $sess->{user} ) || _is_super( $pg, $sess->{auth} // $sess->{user} );
         @{$sess}{qw( session_user user )} = ( $r, $r );
         return ( $tag, 1 );
@@ -3418,6 +3727,7 @@ sub _select {
         }
     }
     my $env = { pg => $pg, sess => $sess, stmt => $st, src => \@src, ty => {}, res => {}, cmpt => {} };
+    local $sess->{_nsrc} = scalar @src;    # pg_locks: mehrere Quellen sperren mehr als pg_locks
     my $sleep;
     for my $s (@src) {
         my ( $rows, $cols, $kind ) = _source_rows( $pg, $sess, $s, $st );
@@ -3527,6 +3837,8 @@ sub _select {
         }
     }
     @rows = grep { _truth( _ev( $where, $_, $env ) ) } @rows if $where;
+    # eine Zeile, die fuer unbekannte Zeilen steht, ist nach WHERE noch da: Luecke
+    die "gap\n" if grep { grep { ref $_ eq 'HASH' && $_->{_more} } @$_ } @rows;
     my @sets;    # [ Zeile, Gruppe ]
     if ($grouped) {
         my ( %b, @k );
@@ -3550,6 +3862,13 @@ sub _select {
     if ($distinct) { my %s; @out = grep { !$s{ join "\0", map { defined $_ ? "v$_" : 'n' } @{ $_->[0] } }++ } @out }
     if (@order) {
         my @ot = map { defined $_->[2] ? _ty( $env, $items[ $_->[2] ][0] ) : _ty( $env, $_->[0] ) } @order;
+        # OIDs ordnen nach ihrer Zahl: ohne bekannte Zahl (oder als ::reg… nur noch Name) ist die Reihenfolge unbekannt
+        if ( @out > 1 ) {
+            for my $i ( 0 .. $#order ) {
+                die "gap\n" if ( $ot[$i] // '' ) =~ /\Areg/;
+                die "gap\n" if grep { _is_oid( $_->[1][$i] ) && $_->[1][$i] !~ /\x02\d+\z/ } @out;
+            }
+        }
         @out = sort {
             my $c = 0;
             for my $i ( 0 .. $#order ) {
@@ -3586,6 +3905,35 @@ sub _meta {
         return ( "                                   List of roles\n" . _table( $sess, [ 'Role name', 'Attributes' ], \@r ) =~ s/\n\(\d+ rows?\)\z//r, 1 );
     }
     if ( $cmd eq 'l' || $cmd eq 'l+' ) { return ( _list_dbs( $pg, $sess ), 1 ) }
+    if ( $cmd eq 'dx' || $cmd eq 'dx+' || $cmd eq 'df' || $cmd eq 'df+' ) {
+        # installiert ist nur plpgsql, eigene Funktionen hat der Zustand nicht; ein Muster, das auf
+        # eingebaute Funktionen passen kann, ist eine Luecke (\df zeigt sie dann an)
+        my $re;
+        if ( length $arg ) {
+            return _gap($st) if $arg =~ /["\s]/;
+            my ( $sch, $n ) = $arg =~ /\A(?:([^.]*)\.)?([^.]*)\z/ or return _gap($st);
+            my $pat = sub { my $p = lc shift; $p =~ s{([^\w*?])}{\\$1}g; $p =~ s{\*}{.*}g; $p =~ s{\?}{.}g; return $p };
+            $re = $pat->($n);
+            if ( $cmd =~ /\Adf/ ) {
+                return _gap($st) if !defined $sch && grep {/\A$re\z/} keys(%BUILTIN), @ISC_FN;
+                return _gap($st) if defined $sch && grep { $_ =~ /\A${\ $pat->($sch)}\z/ } qw( pg_catalog information_schema );
+            }
+            else { return _gap($st) if defined $sch }
+        }
+        return _gap($st) if ( $sess->{fmt} || {} )->{x};
+        if ( $cmd eq 'dx+' ) {
+            return _gap($st) if defined $re && 'plpgsql' !~ /\A$re\z/;    # kein Treffer: Meldung nicht belegt
+            return ( _titled( $sess, 'Objects in extension "plpgsql"', ['Object description'],
+                [ map { [$_] } 'function plpgsql_call_handler()', 'function plpgsql_inline_handler(internal)', 'function plpgsql_validator(oid)', 'language plpgsql' ] ), 1 );
+        }
+        if ( $cmd eq 'dx' ) {
+            my @r = !defined $re || 'plpgsql' =~ /\A$re\z/ ? [ 'plpgsql', '1.0', 'pg_catalog', 'PL/pgSQL procedural language' ] : ();
+            return ( _titled( $sess, 'List of installed extensions', [qw( Name Version Schema Description )], \@r ), 1 );
+        }
+        my @c = ( 'Schema', 'Name', 'Result data type', 'Argument data types', 'Type',
+            ( $cmd eq 'df+' ? ( 'Volatility', 'Parallel', 'Owner', 'Security', 'Access privileges', 'Language', 'Source code', 'Description' ) : () ) );
+        return ( _titled( $sess, 'List of functions', \@c, [] ), 1 );
+    }
     if ( $cmd eq 'dn' || $cmd eq 'dn+' ) {
         return ( _table( $sess, [qw( Name Owner )], [ map { [ ( split /\./ )[1], $pg->{schemas}{$_}{owner} ] } sort grep {/\A\Q$sess->{db}\E\./} keys %{ $pg->{schemas} || {} } ] ), 1 );
     }
@@ -3596,6 +3944,7 @@ sub _meta {
         my @cols = map { [ split /\s+/, $_, 2 ] } @{ $x->{columns} || [] };
         my $t = _table( { fmt => { %{ $sess->{fmt} } } }, [qw( Column Type Collation Nullable Default )],
             [ map { [ $_->[0], $_->[1] // 'text', '', '', '' ] } @cols ] ) =~ s/\n\(\d+ rows?\)\z//r;
+        $sess->{_tbl} = 1 unless $sess->{fmt}{A};
         my @o = @{ $x->{reloptions} || [] };
         return ( join( "\n", "                 Table \"$sch.$n\"", $t,
             ( @{ $x->{indexes} || [] } ? ( 'Indexes:', map { qq{    "$_->{name}"} . ( $_->{unique} ? ' UNIQUE,' : '' ) . " $_->{method} (" . join( ', ', @{ $_->{columns} } ) . ')' } @{ $x->{indexes} } ) : () ),
@@ -3635,6 +3984,17 @@ sub _meta {
     }
     return ( '', 1 ) if $cmd eq 'q' || $cmd eq 'x' || $cmd eq 'timing';
     return _gap($st);
+}
+
+# Meta-Liste mit Titel: ausgerichtet ueber der Tabelle zentriert, -A als eigene Zeile, -t ohne
+sub _titled {
+    my ( $sess, $title, $cols, $rows ) = @_;
+    my $f = $sess->{fmt} || {};
+    my $t = _table( $sess, $cols, $rows, text => 1 );
+    return $t if $f->{t};
+    return "$title\n$t" if $f->{A};
+    my $w = length( ( split /\n/, $t )[0] );
+    return ( ' ' x ( $w > length $title ? int( ( $w - length $title ) / 2 ) : 0 ) ) . "$title\n$t";
 }
 
 # ACL wie im Katalog: {rolle=rechte/eigentuemer,…}; ohne Eintraege NULL

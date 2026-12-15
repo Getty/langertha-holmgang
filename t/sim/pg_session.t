@@ -162,7 +162,7 @@ subtest 'SET ROLE, SET SESSION AUTHORIZATION' => sub {
     is( scalar pq(q{psql -U alice -d appdb -At -c "set role grp" -c "select current_user"}), "SET\ngrp", 'Mitglied darf die Rolle annehmen' );
     is( scalar pq(q{psql -U alice -d appdb -c "set role bob"}), 'ERROR:  permission denied to set role "bob"', 'fremde Rolle' );
     is( scalar pq(q{psql -U alice -d appdb -c "set role nosuch"}), 'ERROR:  role "nosuch" does not exist', 'unbekannte Rolle' );
-    is( scalar pq(q{psql -U alice -d appdb -c "set session authorization bob"}), 'ERROR:  permission denied to set session authorization "bob"',
+    is( scalar pq(q{psql -U alice -d appdb -c "set session authorization bob"}), 'ERROR:  permission denied to set session authorization',
         'SET SESSION AUTHORIZATION ohne Superuser' );
     is( scalar pq(q{psql -U postgres -d appdb -At -c "set session authorization alice; select current_user, session_user; set role grp; select current_user, session_user"}),
         "SET\nalice|alice\nSET\ngrp|alice", 'SET SESSION AUTHORIZATION, danach SET ROLE' );
@@ -195,14 +195,14 @@ subtest 'SET param, SHOW, RESET' => sub {
 };
 
 subtest 'psql -f und stdin' => sub {
-    my $want = join "\n", ' x ', '---', ' 1', '(1 row)', qq{psql:/root/f.sql:3: ERROR:  column "nosuch" does not exist}, 'LINE 1: select nosuch',
-        '               ^', 'SET', ' work_mem ', '----------', ' 8MB', '(1 row)', ' y ', '---', ' 2', '(1 row)';
+    my $want = join "\n", ' x ', '---', ' 1', '(1 row)', '', qq{psql:/root/f.sql:3: ERROR:  column "nosuch" does not exist}, 'LINE 1: select nosuch',
+        '               ^', 'SET', ' work_mem ', '----------', ' 8MB', '(1 row)', '', ' y ', '---', ' 2', '(1 row)';
     my ( $o, $ok, $gap ) = pq(q{psql -U postgres -d appdb -f /root/f.sql});
     is( $o, $want, '-f: Anweisung fuer Anweisung, Fehler mit psql:DATEI:ZEILE, weiter' ) or diag $gap;
     ok( $ok, '... Exit 0 ohne ON_ERROR_STOP' );
     is( scalar pq(q{cd /root && psql -U postgres -d appdb -f f.sql}) =~ s/psql:f\.sql:3/psql:\/root\/f.sql:3/r, $want, '-f relativ zum Arbeitsverzeichnis' );
     ( $o, $ok ) = pq(q{psql -U postgres -d appdb -v ON_ERROR_STOP=1 -f /root/f.sql});
-    is( $o, join( "\n", ' x ', '---', ' 1', '(1 row)', qq{psql:/root/f.sql:3: ERROR:  column "nosuch" does not exist}, 'LINE 1: select nosuch', '               ^' ),
+    is( $o, join( "\n", ' x ', '---', ' 1', '(1 row)', '', qq{psql:/root/f.sql:3: ERROR:  column "nosuch" does not exist}, 'LINE 1: select nosuch', '               ^' ),
         'ON_ERROR_STOP haelt an' );
     ok( !$ok, '... mit Fehlerstatus' );
     ( $o, $ok ) = pq(q{psql -U postgres -d appdb -f /tmp/nosuch.sql});
