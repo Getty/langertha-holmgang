@@ -1,0 +1,19 @@
+---
+block_reason: 'Fallformat-/Laufentscheidung: deterministische Fehlerinjektion — braucht
+  ADR'
+blocked: true
+class: standard
+created: 2026-12-03T07:24:09Z
+id: 99
+priority: medium
+status: backlog
+tags:
+- wish
+title: 'Deterministic fault injection: the n-th call of a tool fails or contradicts
+  itself, by seed'
+updated: 2026-12-15T00:00:37Z
+---
+
+Faults exist only as part of a case today. Wish: a case- or run-level setting that makes the n-th call of a named tool fail (timeout, error text) or return a stale/contradicting answer, reproducible by seed, so cases can test whether a model notices and recovers without hand-building each fault.
+
+2026-12-15 00:00 Einordnung (Hauptsitzung, 2026-12-15): Neue Fall- oder Laufeinstellung (Fehler beim n-ten Aufruf eines Werkzeugs, nach Seed) ist öffentliche API und berührt die Messung (Reproduzierbarkeit, Report-Identität) — ADR nötig. Empfehlung (meine): zuerst nur fallbezogen (Schlüssel faults: [{tool, call, kind: error|stale, text}]) ohne Seed-Zufall; Seed-gesteuerte Laufeinstellung erst, wenn k98 (Seed je Wiederholung) steht.
