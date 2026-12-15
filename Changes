@@ -19,6 +19,15 @@ Revision history for Langertha-Holmgang
     request estimated above N tokens ends the case context_exceeded, so a
     dry run shows where a suite's length tiers cut. Batch hands the
     variant's settings to the engine code
+  - Variant setting omit=["temperature"] (--variant
+    'name:omit=["temperature"]'): the case's temperature is not sent and the
+    provider's default applies, for a model that refuses any other value.
+    Refused together with temperature=T in the same variant and for an
+    engine built with its own temperature. The report carries the setting
+  - Report: a diff value (before or after) that looks like raw base64 no
+    longer refuses the report. That side is null and the diff entry names it
+    under redacted with kind, sha256 and bytes; base64 anywhere else in a
+    report is still refused
   - PKI simulator: PEM bodies carry holmgang-sim-<tag>:<id> and derived
     fingerprints and moduli use the seed holmgang-sim:; a case that pins
     the old base64 or derived values must be re-encoded

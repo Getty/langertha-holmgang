@@ -149,3 +149,16 @@ marked *volatile*.
 **Amendment 2026-11-26 (k74).** Chosen by the worker. A run stopped because its target was taken for dead (`--max-consecutive-errors`, ADR 0005 k74 amendment) is `aborted` with the error `the target failed N cases in a row (status error), so no further case of this target and variant starts; the last error: <text>` — no new run status and no new field; the cases not played have no repetition entry (not `error`). A resumed run no longer keeps its `error` repetitions: they are played again and replaced.
 
 **Amendment 2026-12-01 (`retries`).** A turn gains `"retries"`: how often the target asked it again (ADR 0005, amendment 2026-12-01), a whole number from 1, left out when the first attempt stood. A new field, so `holmgang_report` stays 1.
+
+**Amendment 2026-12-12 (k94).** Chosen by the worker. A diff value that looks like raw base64 no longer
+refuses the run and with it every later result. At the report boundary, only the matching
+`before` or `after` value becomes `null`; its diff entry gains the optional field
+`"redacted"`, keyed by the side that was removed, with `{ "kind": "base64-like",
+"sha256": <lowercase SHA-256 of the text's UTF-8 bytes>, "bytes": <byte count> }`. Both
+sides may be named. The case stays measured with its status, rules and remaining diff, and
+`case_id` together with the diff's `path` names where the redaction happened. A diff entry
+without a redaction has no `redacted` field. Raw base64 anywhere outside `diff.before` and
+`diff.after`, data URLs, provider image blocks and image objects are still refused: the
+exception does not weaken the rule that reports hold no image content. This is an additive
+field, so `holmgang_report` stays 1 and older readers see the required `before`/`after` as
+`null` and ignore `redacted`.

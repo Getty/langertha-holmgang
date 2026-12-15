@@ -13,15 +13,24 @@ use Test::Fatal qw( exception );
 use JSON::MaybeXS ();
 use Moose::Util ();
 
-use Holmgang::SuiteDir qw( suite_dir loader $FAN_CASE );
+use Holmgang::SuiteDir qw( suite_dir loader $FAN_CASE $FAN_HEAD );
 use Holmgang::HeldEngine;
 use Langertha::Engine::Virtual;
+use Langertha::Role::Temperature;
 use Langertha::Virtual::Rules qw( answer tool after error );
 use Langertha::Holmgang::Batch;
 use Langertha::Holmgang::Report;
 use Langertha::Holmgang::Runner;
 
 my $JSON = JSON::MaybeXS->new( canonical => 1, utf8 => 0 );
+
+{
+  package Local::TemperatureVirtual;
+  use Moose;
+  extends 'Langertha::Engine::Virtual';
+  with 'Langertha::Role::Temperature';
+  __PACKAGE__->meta->make_immutable;
+}
 
 # a fan suite with n cases c1..cn; the state carries a value the model must never see
 my $CASE = $FAN_CASE =~ s/state: \{ fan: \{ level: off \} \}/state: { fan: { level: off }, vault: { pin: STATE-PIN-4711 } }/r;
@@ -148,6 +157,40 @@ subtest 'variants: named, checked, and on the wire' => sub {
     is( $b->{max_tokens}, 77, '... max_tokens beats the case\'s' );
     is( $b->{temperature}, 0.3, '... temperature beats the case\'s' );
   }
+};
+
+subtest 'variants: omit temperature uses the provider default' => sub {
+  my $head = $FAN_HEAD =~ s/(title: Fan\n)/$1defaults: { temperature: 0.7 }\n/r;
+  my $suite = loader()->load( suite_dir( id => 'batch-omit-temperature', head => $head ) );
+  is $suite->cases->[0]->effective('temperature'), 0.7, 'the suite temperature is effective';
+
+  my $engine = Langertha::Engine::Virtual->new( fan_rules() );
+  Moose::Util::apply_all_roles( $engine, 'Langertha::Role::Temperature' );
+  my $batch = sub {
+    my ( $for_engine, $settings ) = @_;
+    return Langertha::Holmgang::Batch->new(
+      suites  => [$suite],
+      targets => [ { engine => $for_engine, variants => [ { name => 'provider-default', settings => $settings } ] } ],
+    );
+  };
+  my $report = $batch->( $engine, { omit => [ 'temperature', 'temperature' ] } )->run;
+  is_deeply $report->runs->[0]{variant}{settings}, { omit => ['temperature'] },
+    'the report keeps the sorted, duplicate-free omission';
+  my @requests = @{ $engine->requests };
+  is scalar @requests, 2, 'the case made its tool and answer requests';
+  for my $i ( 0 .. $#requests ) {
+    my $body = $requests[$i]{body};
+    ok !exists $body->{temperature}, 'request '.( $i + 1 ).': no effective suite temperature goes out';
+    ok !exists $body->{omit}, 'request '.( $i + 1 ).': omit is not a raw chat_f key';
+  }
+
+  like exception { $batch->( $engine, { temperature => 0.4, omit => ['temperature'] } ) },
+    qr/(?:temperature.*omit|omit.*temperature)/, 'an explicit temperature and its omission are refused';
+  like exception { $batch->( $engine, { omit => ['seed'] } ) }, qr/variant\.omit.*seed/,
+    'an unknown omitted control is refused';
+  my $configured = Local::TemperatureVirtual->new( temperature => 0.4, fan_rules() );
+  like exception { $batch->( $configured, { omit => ['temperature'] } ) }, qr/variant\.omit.*engine.*temperature/,
+    'an engine temperature would defeat the provider default';
 };
 
 subtest 'variants: what is refused' => sub {

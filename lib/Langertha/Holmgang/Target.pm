@@ -88,6 +88,22 @@ this HashRef from them.
 
 =cut
 
+has omit => (
+  is      => 'ro',
+  default => sub { [] },
+);
+
+=attr omit
+
+Optional, default C<[]>. The canonical per-request controls this target must
+not send (ADR 0005, amendment k94); today only C<temperature>
+L</chat_turn_f> removes them from every turn after the turn's
+own options and L</variant> are combined, so the case's temperature never goes
+out and the provider's default applies. L</for_variant> sets it from the
+variant setting C<omit>; it is never part of L</variant>.
+
+=cut
+
 has deadline => (
   is        => 'ro',
   predicate => 'has_deadline',
@@ -151,12 +167,19 @@ this long). Never below L</retry_delay>.
 sub _retries_ok { my ($x) = @_; return !ref $x && ( $x eq 'endless' || ( $x =~ /\A[0-9]{1,7}\z/ && $x <= 1_000_000 ) ) }
 sub _seconds_ok { my ($x) = @_; return !ref $x && $x =~ /\A[0-9]+(?:\.[0-9]+)?\z/ && $x <= 86400 }
 
+# The controls a variant may omit (k94): the canonical sampling controls
+# Holmgang itself sends from every case.
+my @OMITTABLE = qw( temperature );
+my %OMITTABLE = map { $_ => 1 } @OMITTABLE;
+
 sub BUILD {
   my ( $self ) = @_;
   croak __PACKAGE__.'->new: engine must be a Langertha engine with chat_f'
     unless blessed $self->engine && $self->engine->can('chat_f');
   croak __PACKAGE__.'->new: variant must be a HashRef'
     unless ref $self->variant eq 'HASH';
+  croak __PACKAGE__.'->new: omit must be a list of '.join( ', ', @OMITTABLE )
+    unless ref $self->omit eq 'ARRAY' && !grep { !defined $_ || ref $_ || !$OMITTABLE{$_} } @{ $self->omit };
   croak __PACKAGE__.'->new: deadline must be a number of seconds above 0'
     if $self->has_deadline && !( defined $self->deadline && $self->deadline =~ /\A[0-9]+(?:\.[0-9]+)?\z/ && $self->deadline > 0 );
   croak __PACKAGE__.'->new: retries must be a whole number from 0 to 1000000 or endless'
@@ -172,7 +195,7 @@ sub BUILD {
 
 # The settings a variant may name, in the order a message lists them.
 my @VARIANT_KEYS = qw( enable_thinking reasoning_effort max_tokens temperature deadline retries retry_delay retry_delay_max
-  context_window );
+  context_window omit );
 my %VARIANT_KEY  = map { $_ => 1 } @VARIANT_KEYS;
 
 # Langertha's reasoning_effort values (Langertha::Role::Chat)
@@ -186,7 +209,7 @@ sub variant_keys { @VARIANT_KEYS }
 
 The settings a variant may name: C<enable_thinking>, C<reasoning_effort>,
 C<max_tokens>, C<temperature>, C<deadline>, C<retries>, C<retry_delay>,
-C<retry_delay_max>, C<context_window>.
+C<retry_delay_max>, C<context_window>, C<omit>.
 
 =cut
 
@@ -231,6 +254,18 @@ sub check_variant {
       $no->( 'variant.context_window' => 'tokens, a whole number from 1 to 9999999' ) unless !ref $x && $x =~ /\A[1-9][0-9]{0,6}\z/;
       $v{$k} = 0 + $x;
     }
+    elsif ( $k eq 'omit' ) {
+      $no->( 'variant.omit' => 'a list of controls to leave out (allowed: '.join( ', ', @OMITTABLE ).')' )
+        unless ref $x eq 'ARRAY' && !blessed $x;
+      for my $c ( @$x ) {
+        $no->( 'variant.omit' => 'unknown control '.( defined $c && !ref $c ? "'".$c."'" : '(not a name)' )
+          .' (allowed: '.join( ', ', @OMITTABLE ).')' ) unless defined $c && !ref $c && $OMITTABLE{$c};
+      }
+      my %once = map { $_ => 1 } @$x;
+      # an empty list names nothing
+      next unless %once;
+      $v{$k} = [ sort keys %once ];
+    }
     elsif ( $k eq 'retry_delay' || $k eq 'retry_delay_max' ) {
       $no->( 'variant.'.$k => 'seconds, a number from 0 to 86400' ) unless _seconds_ok($x);
       $v{$k} = 0 + $x;
@@ -240,6 +275,10 @@ sub check_variant {
         unless !ref $x && $x =~ /\A[0-9]+(?:\.[0-9]+)?\z/ && $x > 0 && $x <= 86400;
       $v{$k} = 0 + $x;
     }
+  }
+  if ( $v{omit} ) {
+    $no->( 'variant.omit' => 'omits '.$_.' and variant.'.$_.' sets it; name one of them' )
+      for grep { exists $v{$_} } @{ $v{omit} };
   }
   return \%v unless defined $engine;
   my $name  = ref $engine;
@@ -257,6 +296,11 @@ sub check_variant {
     if exists $v{context_window} && !$engine->isa('Langertha::Engine::Virtual');
   $no->( 'variant.deadline' => $of.' runs on no event loop (IO::Async and Net::Async::HTTP), so a deadline cannot cut a request' )
     if exists $v{deadline} && !( $engine->can('async_loop') && $engine->async_loop );
+  # an engine's own temperature would go out in place of the provider default (k94)
+  $no->( 'variant.omit' => $of.' has its own temperature ('.$engine->temperature
+      .'); without a request temperature it would send that, not the provider default' )
+    if $v{omit} && grep( { $_ eq 'temperature' } @{ $v{omit} } )
+      && $engine->can('has_temperature') && $engine->has_temperature;
   return \%v;
 }
 
@@ -300,6 +344,13 @@ the engine for the variant builds the window into it
 hands the variant's settings), and L</for_variant> leaves it out of
 L</variant>.
 
+=item * C<omit> -- a list of controls Holmgang must not send for this target,
+only C<temperature> today; normalised to the sorted
+list without duplicates, an empty list names nothing. The case's temperature
+then stays off the wire and the provider's default applies. Refused together
+with a C<temperature> of the same variant. L</for_variant> puts it into
+L</omit>, never into L</variant>.
+
 =back
 
 An empty value names nothing and is left out. With an C<$engine> the settings
@@ -309,7 +360,9 @@ would name a setting that never went out), C<enable_thinking> only on an
 engine with L<Langertha::Role::OpenAICompatible>, C<deadline> only on an
 engine with an event loop, C<context_window> only on a
 L<Langertha::Engine::Virtual> (the mock; a real target's window is its
-server's). Throws a L<Langertha::Holmgang::Error> on the field
+server's), C<< omit => ['temperature'] >> only on an engine without a
+temperature of its own (C<has_temperature>: that value would go out instead of
+the provider default). Throws a L<Langertha::Holmgang::Error> on the field
 C<variant.E<lt>keyE<gt>>.
 
 =cut
@@ -325,6 +378,7 @@ sub for_variant {
   return ( ref $self || $self )->new(
     engine  => $engine,
     variant => \%opts,
+    ( exists $s->{omit} ? ( omit => $s->{omit} ) : () ),
     ( exists $s->{deadline} ? ( deadline => $s->{deadline} ) : () ),
     ( map { exists $s->{$_} ? ( $_ => $s->{$_} ) : () } qw( retries retry_delay retry_delay_max ) ),
   );
@@ -339,7 +393,7 @@ sub for_variant {
 
 A target for one variant: the settings checked against the engine
 (L</check_variant>) and turned into L</variant> (the C<chat_f> options),
-L</deadline>, L</retries>, L</retry_delay> and L</retry_delay_max>.
+L</omit>, L</deadline>, L</retries>, L</retry_delay> and L</retry_delay_max>.
 
 =cut
 
@@ -712,7 +766,10 @@ sub _one_turn_f {
     my $max = $self->error_body_max_length;
     local $Langertha::Role::HTTP::error_body_max_length =
       $Langertha::Role::HTTP::error_body_max_length > $max ? $Langertha::Role::HTTP::error_body_max_length : $max;
-    $f = eval { $self->engine->chat_f( %opts, %{ $self->variant } ) };
+    # the variant wins over the turn; what the target omits goes last (k94)
+    my %all = ( %opts, %{ $self->variant } );
+    delete @all{ @{ $self->omit } };
+    $f = eval { $self->engine->chat_f(%all) };
     $f = Future->fail( $@ || ref( $self->engine ).'->chat_f returned no Future' )
       unless blessed $f && $f->isa('Future');
   }
@@ -749,7 +806,7 @@ sub _one_turn_f {
   );
 
 One model turn: the options go to the engine's C<chat_f> unchanged, with the
-L</variant> settings added on top. Returns a L<Future> that is always
+L</variant> settings added on top and the L</omit> controls taken out. Returns a L<Future> that is always
 B<done> -- a failed request is a result, not a failed Future -- with a
 HashRef:
 

@@ -59,7 +59,7 @@ is one request at a time.
 B<Variants.> A variant is a name and its settings, named and checked by
 L<Langertha::Holmgang::Target/check_variant> (C<enable_thinking>,
 C<reasoning_effort>, C<max_tokens>, C<temperature>, C<deadline>, the retries,
-and C<context_window> for a mock), against the engine when the batch is
+C<omit> and C<context_window> for a mock), against the engine when the batch is
 built. The report carries the name and the
 normalised settings.
 

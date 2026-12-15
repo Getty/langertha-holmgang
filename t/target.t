@@ -7,6 +7,8 @@ use Test::Fatal qw( exception );
 use Langertha::Engine::Virtual;
 use Langertha::Virtual::Rules qw( answer error );
 use Langertha::Holmgang::Target;
+use Langertha::Role::Temperature ();
+use Moose::Util ();
 
 # k16: a target that rejects a request because it exceeds its context window
 # is its own status (context_exceeded), one that cannot see an image is
@@ -113,6 +115,26 @@ subtest 'variant settings go into every request and win' => sub {
 
   my $bare = Langertha::Holmgang::Target->new( engine => $engine );
   is_deeply $bare->variant, {}, 'variant defaults to {}';
+};
+
+subtest 'omit takes a control off the wire, after the variant (k94)' => sub {
+  my $engine = Langertha::Engine::Virtual->new( rules => [ qr/./ => answer('ok') ] );
+  Moose::Util::apply_all_roles( $engine, 'Langertha::Role::Temperature' );
+  turn( Langertha::Holmgang::Target->new( engine => $engine ), temperature => 0.3 );
+  is $engine->requests->[0]{body}{temperature}, 0.3, 'without omit the turn\'s temperature goes out';
+  turn( Langertha::Holmgang::Target->new( engine => $engine, variant => { temperature => 0.9, max_tokens => 99 },
+    omit => ['temperature'] ), temperature => 0.3 );
+  my $body = $engine->requests->[1]{body};
+  ok !exists $body->{temperature}, 'with omit neither the turn\'s nor the variant\'s temperature goes out';
+  is $body->{max_tokens}, 99, 'the other variant settings stay';
+
+  my $target = Langertha::Holmgang::Target->for_variant( engine => $engine, settings => { omit => ['temperature'] } );
+  is_deeply $target->omit, ['temperature'], 'for_variant sets omit';
+  is_deeply $target->variant, {}, '... and keeps it out of the chat_f options';
+  is_deeply( Langertha::Holmgang::Target->new( engine => $engine )->omit, [], 'omit defaults to []' );
+  like exception { Langertha::Holmgang::Target->new( engine => $engine, omit => ['seed'] ) },
+    qr/omit must be a list of temperature/, 'new refuses an unknown control';
+  is_deeply( Langertha::Holmgang::Target->check_variant( { omit => [] } ), {}, 'an empty omit list names nothing' );
 };
 
 subtest 'a croak instead of a Future is a failed turn' => sub {

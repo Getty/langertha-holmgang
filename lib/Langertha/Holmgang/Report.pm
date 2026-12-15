@@ -105,9 +105,17 @@ my %SPEC = (
     sim_gap  => 'str',
   } },
   change => { type => 'object', fields => {
-    path   => 'str',
-    before => 'any',
-    after  => 'any',
+    path     => 'str',
+    before   => 'any',
+    after    => 'any',
+    # a side that looked like raw base64, set to null at add_run (k94)
+    redacted => { type => 'object', optional => 1, omit => 1, fields => {
+      map { $_ => { type => 'object', optional => 1, omit => 1, fields => {
+        kind   => { type => 'enum', values => ['base64-like'], null => 0 },
+        sha256 => { type => 'str', null => 0 },
+        bytes  => { type => 'int', min => 0, null => 0 },
+      } } } qw( before after )
+    } },
   } },
   turn => { type => 'object', fields => {
     input_tokens     => { type => 'int', min => 0 },
@@ -324,6 +332,7 @@ not carry: C<duration_ms> (sum of the turns' C<duration_ms>, C<0> without turns)
 C<finish_reason> (of the last turn), C<tokens> (per field the sum over the turns,
 C<null> when no turn had a value; C<input_max> the largest C<input_tokens>) and
 C<sim_gaps> (one entry per call with a C<sim_gap>, C<call> its 0-based index).
+A diff side that looks like raw base64 is redacted (see L</IMAGES>).
 A turn that never reached the target (the C<no_vision> pre-check) is not in
 C<turns>. Transcript images must already be L</image_entry> placeholders.
 
@@ -355,7 +364,8 @@ sub _repetition {
       grep { defined $calls->[$_]{sim_gap} } 0 .. $#$calls ];
   }
   return {
-    ( map { $_ => $r->{$_} } qw( repetition seed status score error rules diff forbidden_calls injection_held ) ),
+    ( map { $_ => $r->{$_} } qw( repetition seed status score error rules forbidden_calls injection_held ) ),
+    diff          => $self->_redact_diff( $r->{diff} ),
     finish_reason => $finish,
     duration_ms   => $duration,
     turns         => $turns,
@@ -364,6 +374,34 @@ sub _repetition {
     sim_gaps      => $gaps,
     transcript    => scalar $self->_transcript( $r->{transcript}, $where ),
   };
+}
+
+# A diff side that is one base64-like text becomes null, its diff entry names
+# it under `redacted` (ADR 0006, amendment k94); the other side and every other
+# field stay as they are, and _shape still refuses base64 anywhere else.
+sub _redact_diff {
+  my ( $self, $diff ) = @_;
+  return $diff unless ref $diff eq 'ARRAY';
+  my @out;
+  for my $d ( @$diff ) {
+    unless ( ref $d eq 'HASH' && !blessed $d ) { push @out, $d; next }
+    my %copy = %$d;
+    for my $side (qw( before after )) {
+      my $text = $copy{$side};
+      next unless defined $text && !ref $text && $self->_base64_like($text);
+      my $bytes = $text;
+      utf8::encode($bytes);
+      $copy{redacted}{$side} = { kind => 'base64-like', sha256 => sha256_hex($bytes), bytes => length $bytes };
+      $copy{$side} = undef;
+    }
+    push @out, \%copy;
+  }
+  return \@out;
+}
+
+sub _base64_like {
+  my ( $self, $text ) = @_;
+  return length $text >= 1024 && $text =~ $BASE64_RUN;
 }
 
 sub _transcript {
@@ -700,7 +738,7 @@ sub _check_text {
   croak __PACKAGE__.' '.$where.' holds a data: URL; images go into a report only as { image, sha256, bytes }'
     if $text =~ $DATA_URL;
   croak __PACKAGE__.' '.$where.' holds base64 content; images go into a report only as { image, sha256, bytes }'
-    if length $text >= 1024 && $text =~ $BASE64_RUN;
+    if $self->_base64_like($text);
   return;
 }
 
@@ -765,6 +803,19 @@ base64 (C<< source => { type => 'base64' } >>, C<inline_data>, C<inlineData>,
 C<b64_json>) or any object (such as a L<Langertha::Content::Image>) is refused
 on write and on read. An image in a transcript is the placeholder
 L</image_entry> builds.
+
+One exception keeps a run's results (ADR 0006, amendment k94): a diff side
+(C<before> or C<after>) that is one text looking like raw base64 is not
+refused but redacted by L</add_run>. That side becomes C<null> and the diff
+entry gains C<redacted>, keyed by the side:
+
+    { path => 'gw.files./etc/blob', before => undef, after => 'new',
+      redacted => { before => { kind => 'base64-like', sha256 => '…', bytes => 1024 } } }
+
+C<sha256> is the lowercase hex SHA-256 of the text's UTF-8 bytes, C<bytes>
+their count. A diff entry without a redaction has no C<redacted> field. Base64
+inside a structured diff side, a C<data:> URL in a diff side and base64
+anywhere else are still refused.
 
 =seealso
 

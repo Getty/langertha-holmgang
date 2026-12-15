@@ -150,6 +150,15 @@ an engine that takes it.
 =item * C<temperature=T> -- 0 to 2, beats the case's; only to an engine that
 takes it.
 
+=item * C<omit=["temperature"]> -- a JSON list of controls Holmgang does not
+send for this target; only C<temperature> today. The case's temperature then
+stays off the wire and the provider's default applies, for a model that
+refuses any other value. Quote it for the shell:
+C<--variant 'provider-default:omit=["temperature"]'>. Refused together with
+C<temperature=T> in the same variant and for an engine built with its own
+temperature (C<--option temperature=T>). Neither C<temperature=null> nor
+C<temperature=omit> omits anything.
+
 =item * C<deadline=S> -- seconds one request may take (above 0, at most
 86400); a request that runs out ends the case C<error> with C<timeout:
 deadline (S s)>. Needs the engine on an event loop (IO::Async and

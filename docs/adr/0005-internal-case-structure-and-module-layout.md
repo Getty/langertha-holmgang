@@ -233,3 +233,21 @@ those cases (ADR 0003); the DSL gives generators their seed and structure.
 - **The mock does it, not the target.** `Runner::mock_engine( $case, $mode, context_window => N )` wraps every script entry of the Virtual in a sub that estimates the request first and, above N, answers `error( 400, 'request (<n> tokens) exceeds the available context size (<N> tokens)' )` — llama.cpp's wording, which `Target`'s context pattern already classifies as `context_exceeded` (ADR 0006 k17 note), before any answer or tool call. So the run goes through the real classification path, not a shortcut in `::Target`. The estimate: the text of every message (text parts only, an image counts nothing), the tool calls' names and arguments, and the tool schemas as canonical JSON, each through `Haystack->estimate_tokens` (characters / 3.5 — the measure the haystack sizes its tiers with, so a "16k" haystack case estimates near 16k). Only the prompt counts, not `max_tokens`, as llama.cpp checks it. The haystack class is named once in `Runner::haystack_class`.
 
 **Amendment 2026-12-01.** The variant settings are nine, not five: `retries` (a whole number from 0 to 1000000, or `endless`; default 2, `0` turns it off), `retry_delay` and `retry_delay_max` (seconds, 0 to 86400; default 10 and 300) join the five of the k15 amendment and the mock's `context_window` (k80 amendment above); the three are checked by `Target::check_variant` and refused as any other value (`variant.<key>`), but not tested against the engine. `Target::chat_turn_f` asks a turn again when its error text names a 429, 502, 503 or 504, or a refused, reset or closed connection (`Target::retryable`) — never when it names a broken GPU (CUDA, out of memory, device lost, HIP/ROCm), never for the variant's own deadline or any other status. The first pause is `retry_delay`, each further one twice as long up to `retry_delay_max`, on the engine's loop (without a loop the repeat follows at once). The turn of `chat_turn_f` always carries `retries` (0 when the first attempt stood); `::Target` has the attributes `retries`, `retry_delay` and `retry_delay_max`. In the report the field is left out at 0. "Anything else is refused" and "the card names the five" above hold for every key outside these nine.
+
+**Amendment 2026-12-12 (k94).** Chosen by the worker. A checked variant gains the meta-setting `omit`, a
+list of canonical per-request sampling controls that Holmgang must not send for this target.
+The initial and only allowed member is `temperature`, because it is the only sampling control
+Holmgang currently supplies from every case; further members need an allowlist extension when
+Holmgang gains the corresponding canonical control, not a new API. `check_variant` requires a
+list, rejects unknown members and `temperature` together with `omit => [ 'temperature' ]`,
+removes duplicates and stores the list in lexical order. The normalised list stays in the
+variant settings and therefore in the report and resume identity.
+
+`Target` gains the attribute `omit`; `for_variant` puts the normalised list there and never in
+`variant`, whose members remain raw `chat_f` options. Immediately before `chat_f`, after the
+case options and variant options have been combined, `Target` removes every omitted control.
+An engine with its own explicitly configured `temperature` is refused for an omission: absent
+per-request temperature must mean the provider default, not an unreported engine value. The
+case/suite resolution and its built-in `temperature => 0` remain unchanged for every other
+variant. A null value or a sentinel in `temperature` is deliberately not the API: Langertha's
+wires differ between omitting an undefined value and sending JSON `null`.

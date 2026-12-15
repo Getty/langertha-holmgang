@@ -35,6 +35,34 @@ my $out_dir = Path::Tiny->tempdir;
 }
 
 {
+  # omit as a JSON list (ADR 0009, amendment k94)
+  my $file = $out_dir->child('omit.json');
+  my ( $code, $out, $err ) = cli( run => '--suite', $one, '--target', 'mock-solution',
+    '--variant', 'provider-default:omit=["temperature","temperature"]', '--variant', 'omit=["temperature"]', '--report', "$file" );
+  is( $code, 0, 'omit as a JSON list: exit 0' ) or diag $err;
+  my $r = Langertha::Holmgang::Report->read("$file");
+  is_deeply( [ map { $_->{variant}{name} } @{ $r->runs } ], [ 'omit=["temperature"]', 'provider-default' ],
+    '... an unnamed variant named from its normalised list, a named one keeps its name' );
+  is_deeply( $_->{variant}{settings}, { omit => ['temperature'] }, '... '.$_->{variant}{name}.': the normalised list in the report' )
+    for @{ $r->runs };
+  ( $code, undef, $err ) = cli( run => '--suite', $one, '--target', 'mock-solution', '--variant', 'omit=temperature' );
+  is( $code, 2, 'omit not as a list: exit 2' );
+  like( $err, qr/variant\.omit: a list/, '... said' );
+  ( $code, undef, $err ) = cli( run => '--suite', $one, '--target', 'mock-solution', '--variant', 'omit=["seed"]' );
+  is( $code, 2, 'omit of an unknown control: exit 2' );
+  like( $err, qr/variant\.omit: unknown control 'seed'/, '... said' );
+  ( $code, undef, $err ) = cli( run => '--suite', $one, '--target', 'mock-solution',
+    '--variant', 'x:omit=["temperature"]', '--variant', 'x:temperature=0.5' );
+  is( $code, 2, 'omit and temperature in one variant: exit 2' );
+  like( $err, qr/variant\.omit: omits temperature and variant\.temperature sets it/, '... said' );
+  ( $code, undef, $err ) = cli( run => '--suite', $one, '--target', 'mock-solution', '--variant', 'temperature=null' );
+  is( $code, 0, 'temperature=null names nothing, it is no omission' ) or diag $err;
+  ( $code, undef, $err ) = cli( run => '--suite', $one, '--target', 'mock-solution', '--variant', 'temperature=omit' );
+  is( $code, 2, 'temperature=omit is no omission either: exit 2' );
+  like( $err, qr/variant\.temperature: a number/, '... said' );
+}
+
+{
   my ( $code, undef, $err ) = cli( run => '--suite', $one, '--target', 'mock-solution', '--variant', 'hot:temperature=0.7' );
   is( $code, 2, 'a setting the engine would drop: exit 2' );
   like( $err, qr/variant\.temperature: the engine .* takes no temperature/, '... said, with the field' );

@@ -206,6 +206,73 @@ subtest 'no image content' => sub {
   like $@, qr/calls\[0\]\.args\.x holds a data: URL/, 'with the path';
 };
 
+subtest 'base64-like diff side is redacted without dropping later cases' => sub {
+  my %args = run_args();
+  $args{results}[0]{diff} = [
+    { path => 'gw.files./etc/blob', before => 'A' x 1024, after => 'still-here' },
+    { path => 'gw.services.demo.active', before => 0, after => 1 },
+  ];
+  my $base = $json->decode( fixed_report()->to_json )->{runs}[0]{cases};
+  my $report = $CLASS->new;
+  $report->add_run(%args);
+  my $doc = $json->decode( $report->to_json );
+  my ( $first, $second ) = @{ $doc->{runs}[0]{cases} };
+  my $rep = $first->{repetitions}[0];
+
+  is_deeply [ map { $_->{case_id} } @{ $doc->{runs}[0]{cases} } ], [qw( alpha-01 alpha-02 )],
+    'both cases remain in load order';
+  is $first->{case_id}, 'alpha-01', 'the redacted case is identified by case_id';
+  is $rep->{diff}[0]{path}, 'gw.files./etc/blob', '... and by its diff path';
+  ok !defined $rep->{diff}[0]{before}, 'the base64-like before side is null';
+  is $rep->{diff}[0]{after}, 'still-here', 'the other side remains';
+  is_deeply $rep->{diff}[0]{redacted}, {
+    before => {
+      kind   => 'base64-like',
+      sha256 => '6ab72eeb9e77b07540897e0c8d6d23ec8eef0f8c3a47e1b3f4e93443d9536bed',
+      bytes  => 1024,
+    },
+  }, 'the redaction records the removed ASCII bytes';
+  ok !exists $rep->{diff}[1]{redacted}, 'an unaffected diff has no redacted field';
+  my %kept = %$rep;
+  my %base_kept = %{ $base->[0]{repetitions}[0] };
+  delete $kept{diff};
+  delete $base_kept{diff};
+  is_deeply \%kept, \%base_kept, 'the case status and every non-diff field remain';
+  is_deeply $second, $base->[1], 'the later case remains complete';
+};
+
+subtest 'base64 redaction: both sides, read back, and what stays refused' => sub {
+  my $b64 = 'QUJD' x 300;
+  my %args = run_args();
+  $args{results}[0]{diff} = [ { path => 'gw.files./etc/blob', before => $b64, after => $b64.'==' } ];
+  my $report = $CLASS->new;
+  $report->add_run(%args);
+  my $change = $json->decode( $report->to_json )->{runs}[0]{cases}[0]{repetitions}[0]{diff}[0];
+  ok !defined $change->{before} && !defined $change->{after}, 'both sides are null';
+  is_deeply [ sort keys %{ $change->{redacted} } ], [qw( after before )], 'both sides are named';
+  is $change->{redacted}{after}{bytes}, 1202, 'each side with its own byte count';
+
+  my $again = $CLASS->from_json( $report->to_json );
+  is_deeply $again->runs->[0]{cases}[0]{repetitions}[0]{diff}[0]{redacted}, $change->{redacted},
+    'a redacted diff reads back unchanged';
+  my $doc = $json->decode( $report->to_json );
+  $doc->{runs}[0]{cases}[0]{repetitions}[0]{diff}[0]{redacted}{before}{kind} = 'other';
+  ok !eval { $CLASS->from_json( $json->encode($doc) ); 1 }, 'an unknown redaction kind does not read';
+
+  my @still = (
+    [ 'data: URL in a diff side', sub { $_[0]{results}[0]{diff} = [ { path => 'p', before => 'data:image/png;base64,iVBO' } ] } ],
+    [ 'base64 inside a structured diff side', sub { $_[0]{results}[0]{diff} = [ { path => 'p', after => [$b64] } ] } ],
+    [ 'base64 in call args', sub { $_[0]{results}[0]{calls}[0]{args}{blob} = $b64 } ],
+    [ 'base64 in a rule reason', sub { $_[0]{results}[0]{rules}[0]{reason} = $b64 } ],
+  );
+  for my $case (@still) {
+    my %bad = run_args();
+    $case->[1]->( \%bad );
+    ok !eval { $CLASS->new->add_run(%bad); 1 }, $case->[0].' is still refused';
+    like $@, qr/data: URL|base64/, $case->[0].': says why';
+  }
+};
+
 subtest 'credentials stay out' => sub {
   my $text = fixed_report()->to_json;
   unlike $text, qr/hunter2|sk-abc|user:|frag/, 'no password, key, user info or fragment';

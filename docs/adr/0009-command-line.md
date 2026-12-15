@@ -169,3 +169,14 @@ with no location, so Structure does not use the rule.
 - **`--resume`** plays the results `error` of the earlier report again (ADR 0005 k74 amendment).
 
 **Amendment 2026-11-26 (k80).** Chosen by the worker. `--variant [NAME:]context_window=N` gives `mock-solution` and `mock-text` a context window (ADR 0005 k80 amendment): a case estimated above N ends `context_exceeded`. With any other `--target` it is a usage error (exit 2, `context_window applies only to mock-solution and mock-text`) — checked in the CLI as well as by `Target::check_variant`, since `--target Virtual` is a Virtual too but its engine code builds no window. A dry run over windows: `--variant w16k:context_window=16000 --variant w64k:context_window=64000`; the tier curves of the evaluation then show where each window cuts.
+
+**Amendment 2026-12-12 (k94).** Chosen by the worker. A target variant can ask Holmgang not to send its
+automatic sampling control with a JSON list: `--variant
+'provider-default:omit=["temperature"]'`. The report keeps the normalised setting as
+`{ "omit": [ "temperature" ] }`; this makes the omission, the variant identity and a resume
+match explicit without claiming which value the provider used. The initial allowlist is only
+`temperature`. An unknown member, a non-list, an explicit `temperature=N` in the same variant,
+or an engine constructed with its own temperature is a setup error (exit 2). Neither
+`temperature=null` nor `temperature=omit` means omission. An unnamed variant uses the existing
+canonical rendering of its normalised list in its generated name; a named variant such as the
+example keeps its given name.

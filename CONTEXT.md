@@ -38,7 +38,7 @@ own suites, targets and stored results and documents there how it runs Holmgang 
 | **Reference solution** | Tool calls that must pass. **Alternative**: another correct path that must pass too. **Wrong solution**: a typical mistake that must fail. The model never sees any of them. |
 | **Lint** | The self-check every case passes on every load (below). |
 | **Target** | An endpoint plus model, reached through a Langertha engine. |
-| **Variant** | Settings per target: thinking on/off (`chat_template_kwargs.enable_thinking`), `reasoning_effort`, `max_tokens`, temperature, deadline, and the retry of a passing failure (`retries`, `retry_delay`, `retry_delay_max`). |
+| **Variant** | Settings per target: thinking on/off (`chat_template_kwargs.enable_thinking`), `reasoning_effort`, `max_tokens`, temperature, deadline, the retry of a passing failure (`retries`, `retry_delay`, `retry_delay_max`), `omit` (controls Holmgang does not send, only `temperature`: the provider default applies), and for the mock only `context_window`. |
 | **Run** | One target and variant over one suite, optionally repeated *n* times; resumable. |
 | **Status** | The outcome of one case in one repetition (table below). |
 | **Score** | Share of rules met — an overview only; it never decides pass or fail. |
