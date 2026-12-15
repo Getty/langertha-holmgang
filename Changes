@@ -187,6 +187,12 @@ Revision history for Langertha-Holmgang
     reports them, a template the simulation cannot vouch for is a
     simulation gap; config routes with an argument is "unexpected ARG". A
     silence request over https or to another host is a simulation gap
+  - holmgang run --transcript (Batch with_transcript): each repetition's
+    transcript goes into the report, without the system prompt; a text in it
+    that holds a data: URL or looks like raw base64 is null and named under
+    redacted.transcript with its path, kind, sha256 and bytes instead of
+    refusing the report. Without the switch every transcript is null.
+    Report::merge takes a null transcript as the other report's
 
 0.002    2026-11-19 18:21:03Z
   - cpanfile declares the core modules the code loads but did not list:

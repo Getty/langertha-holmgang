@@ -176,3 +176,16 @@ Reading, `answer` may be absent: reports written before it read it as `null`.
 `Report::merge` takes a `null` answer on one side as the other side's value; two different
 answers still differ. A new field, so `holmgang_report` stays 1. The answer goes into the
 report only; no request carries it.
+
+**Amendment 2026-12-15 (k119).** Chosen by the worker. The `transcript` switch is set by
+`Batch::with_transcript` and `holmgang run --transcript` (ADR 0009 amendment k119). A text
+anywhere in a kept transcript that holds a `data:` URL or is one text looking like raw base64
+becomes `null`; the repetition gains the optional field `"redacted": { "transcript": [ {
+"path": [ <index or key>, … ], "kind": "base64-like" | "data-url", "sha256", "bytes" } ] }`,
+one entry per text in transcript order, the path pointing into the written transcript, with
+the SHA-256 and byte count of the text's UTF-8 bytes. Provider image blocks (`image_url`,
+`source` with base64, `inline_data`, `inlineData`, `b64_json`) and image objects are still
+refused. A resumed repetition keeps its redactions; without the switch it keeps neither
+transcript nor redactions. `Report::merge` takes a `null` transcript on one side as the other
+side's, with its `redacted.transcript`; two different transcripts still differ. A new optional
+field, so `holmgang_report` stays 1. Tool arguments (`calls[].args`) are not redacted yet.

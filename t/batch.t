@@ -10,6 +10,7 @@ use FindBin;
 use lib "$FindBin::Bin/lib";
 use Test::More;
 use Test::Fatal qw( exception );
+use Digest::SHA ();
 use JSON::MaybeXS ();
 use Moose::Util ();
 
@@ -399,6 +400,70 @@ subtest 'final answer per repetition in the report (k90)' => sub {
   my ($claims) = grep { $_->{target}{label} eq 'claims' } @{ $again->runs };
   is_deeply( [ map { [ map { $_->{answer} } @{ $_->{repetitions} } ] } @{ $claims->{cases} } ],
     [ [ undef, $claim ], [ undef, $claim ] ], 'resumed: the old repetition null, the new one with its answer' );
+};
+
+subtest 'transcript on request, image-like text redacted (k119)' => sub {
+  my $data_url = 'Set. Curve: data:image/png;base64,iVBORw0KGgo= done.';
+  my $blob     = 'QUJD' x 300;
+  my %engine = (
+    solves => sub { Langertha::Engine::Virtual->new( fan_rules() ) },
+    url    => sub { Langertha::Engine::Virtual->new( rules => [ after('fan_set') => answer($data_url), qr/./ => tool( fan_set => { level => 'high' } ) ] ) },
+    blob   => sub { Langertha::Engine::Virtual->new( rules => [ after('fan_set') => answer($blob), qr/./ => tool( fan_set => { level => 'high' } ) ] ) },
+  );
+  my @labels = sort keys %engine;
+  my $suite = fan_suite( 'batch-transcript', 1 );
+  my $batch_with = sub {
+    my ( %o ) = @_;
+    return Langertha::Holmgang::Batch->new(
+      suites  => [$suite],
+      targets => [ map { my $l = $_; { target => { label => $l }, engine => sub { $engine{$l}->() } } } @labels ],
+      %o,
+    );
+  };
+
+  my $off = $batch_with->();
+  ok( !$off->with_transcript, 'off by default' );
+  my $plain = $off->run;
+  is_deeply( [ map { $_->{transcript} } map { @{ $_->{repetitions} } } map { @{ $_->{cases} } } @{ $plain->runs } ],
+    [ (undef) x 3 ], 'without the switch every transcript is null' );
+  ok( !( grep { exists $_->{transcript} } map { values %$_ } map { values %{ $_->{results} } } @{ $off->{_runs} } ),
+    '... and the batch keeps none in memory' );
+
+  my $on = $batch_with->( with_transcript => 1 );
+  my $report = $on->run;
+  my $doc = JSON::MaybeXS->new( utf8 => 1, canonical => 1 )->decode( $report->to_json );
+  my %rep = map { ( $_->{target}{label} => $_->{cases}[0]{repetitions}[0] ) } @{ $doc->{runs} };
+  my $t = $rep{solves}{transcript};
+  is_deeply( [ map { $_->{role} } @$t ], [qw( user assistant tool assistant )], 'with_transcript: the conversation is kept' );
+  is( $t->[-1]{content}, 'done', '... normal text unchanged' );
+  ok( !exists $rep{solves}{redacted}, '... nothing redacted' );
+  unlike( JSON::MaybeXS->new( canonical => 1 )->encode($t), qr/STATE-PIN-4711|unchanged_except|wrong_solutions|"rules"|untrusted/,
+    '... no state, rule, solution or mark in it' );
+
+  for my $x ( [ url => $data_url, 'data-url' ], [ blob => $blob, 'base64-like' ] ) {
+    my ( $label, $text, $kind ) = @$x;
+    my $r = $rep{$label};
+    is( $r->{status}, 'passed', $label.': the case stays passed' );
+    is( $r->{transcript}[0]{content}, 'It is hot in here.', $label.': the task text stays' );
+    ok( exists $r->{transcript}[3]{content} && !defined $r->{transcript}[3]{content}, $label.': the image-like text is null' );
+    my $bytes = $text;
+    utf8::encode($bytes);
+    is_deeply( $r->{redacted}{transcript}, [ { path => [ 3, 'content' ], kind => $kind,
+      sha256 => Digest::SHA::sha256_hex($bytes), bytes => length $bytes } ], $label.': redacted with path, kind, sha256, bytes' );
+  }
+  is( ( grep { $_->{status} ne 'complete' } @{ $report->runs } ), 0, 'every run complete' );
+
+  # resume a report holding transcripts without the switch: nothing fails, none is kept
+  my $old = Langertha::Holmgang::Report->from_json( $report->to_json );
+  my $resumed = $batch_with->( resume => $old );
+  ok( !( grep { exists $_->{transcript} } map { values %$_ } map { values %{ $_->{results} } } @{ $resumed->{_runs} } ),
+    'resume without the switch: the taken-over results hold no transcript' );
+  my $again = $resumed->run;
+  is_deeply( [ map { $_->{transcript} } map { @{ $_->{repetitions} } } map { @{ $_->{cases} } } @{ $again->runs } ],
+    [ (undef) x 3 ], '... and the report none' );
+  my $kept = $batch_with->( resume => $old, with_transcript => 1 )->run;
+  is( $kept->to_json =~ s/"(?:started|finished)_at" : "[^"]*"//gr, $report->to_json =~ s/"(?:started|finished)_at" : "[^"]*"//gr,
+    'resume with the switch: the transcripts and redactions taken over as they were' );
 };
 
 subtest 'deadline: a request that runs out is an error, and is cancelled' => sub {

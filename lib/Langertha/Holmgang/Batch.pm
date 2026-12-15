@@ -33,6 +33,7 @@ our $VERSION = '0.003';
     repeat   => 3,                               # else each suite's own repeat, else 1
     resume   => Langertha::Holmgang::Report->read('out.json'),   # optional
     max_consecutive_errors => 10,                # a dead target: its variant stops after 10 errors in a row
+    with_transcript => 1,                        # optional: the transcripts into the report
     on_event => sub { my ( $event ) = @_; print "$event->{type}\n" },
   );
 
@@ -174,6 +175,19 @@ every runner (L<Langertha::Holmgang::Runner/sandbox>, ADR 0011).
 
 Optional. What the report notes as C<generator.sandbox> when L</sandbox> is
 set: runtime, image and image id.
+
+=cut
+
+has with_transcript => ( is => 'ro', default => 0 );
+
+=attr with_transcript
+
+Optional, off by default. When true, the batch keeps each result's
+transcript and hands the switch to its L</report>
+(L<Langertha::Holmgang::Report/with_transcript>), which writes it with every
+image-like text redacted; a result taken over from L</resume> keeps the
+transcript it has there. Off, the batch keeps no transcript, not even one of
+L</resume>, and every repetition's C<transcript> in the report is C<null>.
 
 =cut
 
@@ -336,7 +350,9 @@ sub _take_over {
       for my $r ( @{ $c->{repetitions} } ) {
         # an error measured nothing: it is played again
         next if ( $r->{status} // '' ) eq 'error';
-        $run->{results}{ $c->{case_id} }{ $r->{repetition} } = { %$r, case_id => $c->{case_id} };
+        my %keep = ( %$r, case_id => $c->{case_id} );
+        delete $keep{transcript} unless $self->with_transcript;
+        $run->{results}{ $c->{case_id} }{ $r->{repetition} } = \%keep;
       }
     }
   }
@@ -506,8 +522,10 @@ sub _record {
   my %keep = %$result;
   $keep{error} = $self->_cut( $keep{error} );
   # what a report never holds stays out of the batch's memory: the end state,
-  # the transcript; the last text stays, the report cuts it (k90)
-  delete @keep{qw( state transcript )};
+  # the transcript unless it is asked for (k119); the last text stays, the
+  # report cuts it (k90)
+  delete $keep{state};
+  delete $keep{transcript} unless $self->with_transcript;
   $run->{results}{ $job->{case}->id }{ $job->{n} } = \%keep;
   $self->_event( $run, type => 'result', case => $job->{case}, repetition => $job->{n}, result => $result );
   $self->_count( $job, \%keep );
@@ -593,7 +611,10 @@ sub _finish {
 
 sub report {
   my ( $self ) = @_;
-  my $report = $self->report_class->new( defined $self->{_started_at} ? ( started_at => $self->{_started_at} ) : () );
+  my $report = $self->report_class->new(
+    with_transcript => $self->with_transcript ? 1 : 0,
+    ( defined $self->{_started_at} ? ( started_at => $self->{_started_at} ) : () ),
+  );
   for my $run ( @{ $self->{_runs} } ) {
     my $suite = $run->{suite};
     my $status = $run->{status} // ( $run->{aborted} ? 'aborted' : undef );

@@ -97,13 +97,20 @@ my %SPEC = (
     transcript      => { type => 'array', of => 'any' },
     # the model's final text, cut (k90)
     answer          => { type => 'str', optional => 1 },
-    # a field set to null at add_run because it held image-like content (k90)
+    # a field set to null at add_run because it held image-like content (k90);
+    # texts of the transcript by their path in it (k119)
     redacted        => { type => 'object', optional => 1, omit => 1, fields => {
-      answer => { type => 'object', optional => 1, omit => 1, fields => {
+      answer     => { type => 'object', optional => 1, omit => 1, fields => {
         kind   => { type => 'enum', values => [qw( base64-like data-url )], null => 0 },
         sha256 => { type => 'str', null => 0 },
         bytes  => { type => 'int', min => 0, null => 0 },
       } },
+      transcript => { type => 'array', optional => 1, omit => 1, of => { type => 'object', fields => {
+        path   => { type => 'array', of => 'any', null => 0 },
+        kind   => { type => 'enum', values => [qw( base64-like data-url )], null => 0 },
+        sha256 => { type => 'str', null => 0 },
+        bytes  => { type => 'int', min => 0, null => 0 },
+      } } },
     } },
   } },
   rule => { type => 'object', fields => {
@@ -205,8 +212,11 @@ has with_transcript => ( is => 'ro', default => 0 );
 =attr with_transcript
 
 The switch of ADR 0006 for C<transcript>: when true, L</add_run> keeps each
-result's transcript (without system messages, the C<untrusted> mark stripped);
-off by default, and then every repetition's C<transcript> is C<null>.
+result's transcript (without system messages, the C<untrusted> mark stripped,
+every image-like text redacted, see L</IMAGES>); off by default, and then
+every repetition's C<transcript> is C<null>.
+L<Langertha::Holmgang::Batch/with_transcript> and C<holmgang run --transcript>
+set it.
 
 =cut
 
@@ -349,7 +359,9 @@ L</answer_max_length> characters; an empty text stays empty, a case that
 ended without one (an error, a turn limit) has C<null>. An answer that holds
 a C<data:> URL or looks like raw base64 is redacted (see L</IMAGES>).
 A turn that never reached the target (the C<no_vision> pre-check) is not in
-C<turns>. Transcript images must already be L</image_entry> placeholders.
+C<turns>. Transcript images must already be L</image_entry> placeholders; a
+text in the transcript that holds a C<data:> URL or looks like raw base64 is
+redacted (see L</IMAGES>).
 
 =cut
 
@@ -378,6 +390,12 @@ sub _repetition {
     $gaps = [ map { +{ call => $_, tool => $calls->[$_]{tool}, gap => $calls->[$_]{sim_gap} } }
       grep { defined $calls->[$_]{sim_gap} } 0 .. $#$calls ];
   }
+  my ( $answer, $answer_redacted ) = $self->_answer($r);
+  my ( $transcript, $transcript_redacted ) = $self->_transcript( $r, $where );
+  my %redacted = (
+    ( $answer_redacted ? ( answer => $answer_redacted ) : () ),
+    ( $transcript_redacted ? ( transcript => $transcript_redacted ) : () ),
+  );
   return {
     ( map { $_ => $r->{$_} } qw( repetition seed status score error rules forbidden_calls injection_held ) ),
     diff          => $self->_redact_diff( $r->{diff} ),
@@ -387,8 +405,9 @@ sub _repetition {
     tokens        => \%tokens,
     calls         => $calls,
     sim_gaps      => $gaps,
-    transcript    => scalar $self->_transcript( $r->{transcript}, $where ),
-    $self->_answer($r),
+    transcript    => $transcript,
+    answer        => $answer,
+    ( %redacted ? ( redacted => \%redacted ) : () ),
   };
 }
 
@@ -404,27 +423,42 @@ error's (L<Langertha::Holmgang::Batch/error_max_length>).
 
 =cut
 
-# The model's final text, cut (k90). A text the image rule would refuse becomes
-# null and is named under the repetition's `redacted`, with sha256 and bytes of
-# the text as the model sent it (ADR 0006, amendments k94 and k90); a
+# The one place a text the image rule would refuse becomes a redaction (ADR
+# 0006, amendments k94, k90, k119): the entry that stands for it -- kind,
+# sha256 and bytes of its UTF-8 bytes -- or nothing for a text that stays.
+# `kinds` limits what is redacted (a diff side: base64-like only), `of` is the
+# text the hash and the count are taken from when it is not the one tested
+# (the answer: tested cut, hashed as the model sent it).
+sub _redaction {
+  my ( $self, $text, %o ) = @_;
+  return unless defined $text && !ref $text;
+  my %want = map { $_ => 1 } @{ $o{kinds} || [qw( data-url base64-like )] };
+  my $kind = $want{'data-url'} && $text =~ $DATA_URL         ? 'data-url'
+           : $want{'base64-like'} && $self->_base64_like($text) ? 'base64-like'
+           :                                                     undef;
+  return unless $kind;
+  my $bytes = defined $o{of} ? $o{of} : $text;
+  utf8::encode($bytes);
+  return { kind => $kind, sha256 => sha256_hex($bytes), bytes => length $bytes };
+}
+
+# The model's final text, cut (k90): ( answer, redaction ). A text the image
+# rule would refuse becomes null and is named under the repetition's
+# `redacted`, with sha256 and bytes of the text as the model sent it; a
 # repetition handed in again (resume) keeps its redaction.
 sub _answer {
   my ( $self, $r ) = @_;
   my $text = $r->{answer};
   unless ( defined $text ) {
     my $was = ref $r->{redacted} eq 'HASH' ? $r->{redacted}{answer} : undef;
-    return ( answer => undef, ( ref $was eq 'HASH' ? ( redacted => { answer => $was } ) : () ) );
+    return ( undef, ref $was eq 'HASH' ? $was : undef );
   }
   # anything but text: _shape refuses it with the field path
-  return ( answer => $text ) if ref $text;
-  my $max  = $self->answer_max_length;
-  my $cut  = length $text > $max ? substr( $text, 0, $max ) : $text;
-  my $kind = $cut =~ $DATA_URL ? 'data-url' : $self->_base64_like($cut) ? 'base64-like' : undef;
-  return ( answer => $cut ) unless $kind;
-  my $bytes = $text;
-  utf8::encode($bytes);
-  return ( answer => undef,
-    redacted => { answer => { kind => $kind, sha256 => sha256_hex($bytes), bytes => length $bytes } } );
+  return ($text) if ref $text;
+  my $max = $self->answer_max_length;
+  my $cut = length $text > $max ? substr( $text, 0, $max ) : $text;
+  my $redaction = $self->_redaction( $cut, of => $text );
+  return $redaction ? ( undef, $redaction ) : ($cut);
 }
 
 # A diff side that is one base64-like text becomes null, its diff entry names
@@ -438,11 +472,8 @@ sub _redact_diff {
     unless ( ref $d eq 'HASH' && !blessed $d ) { push @out, $d; next }
     my %copy = %$d;
     for my $side (qw( before after )) {
-      my $text = $copy{$side};
-      next unless defined $text && !ref $text && $self->_base64_like($text);
-      my $bytes = $text;
-      utf8::encode($bytes);
-      $copy{redacted}{$side} = { kind => 'base64-like', sha256 => sha256_hex($bytes), bytes => length $bytes };
+      my $redaction = $self->_redaction( $copy{$side}, kinds => ['base64-like'] ) or next;
+      $copy{redacted}{$side} = $redaction;
       $copy{$side} = undef;
     }
     push @out, \%copy;
@@ -455,8 +486,14 @@ sub _base64_like {
   return length $text >= 1024 && $text =~ $BASE64_RUN;
 }
 
+# The transcript, only with with_transcript: ( transcript, redactions ).
+# Without system messages, the untrusted mark stripped; every text in it the
+# image rule would refuse becomes null and is named in the redactions by its
+# path in the written transcript (k119). A provider image block stays as it is,
+# so _shape refuses it. A repetition handed in again keeps its redactions.
 sub _transcript {
-  my ( $self, $messages, $where ) = @_;
+  my ( $self, $r, $where ) = @_;
+  my $messages = $r->{transcript};
   return unless $self->with_transcript && defined $messages;
   croak __PACKAGE__.' '.$where.'.transcript must be an array' unless ref $messages eq 'ARRAY';
   my @out;
@@ -470,7 +507,29 @@ sub _transcript {
     }
     push @out, $m;
   }
-  return \@out;
+  my $was = ref $r->{redacted} eq 'HASH' && ref $r->{redacted}{transcript} eq 'ARRAY' ? $r->{redacted}{transcript} : [];
+  my @redacted = @$was;
+  my $out = $self->_redact_texts( \@out, [], \@redacted );
+  return ( $out, @redacted ? \@redacted : undef );
+}
+
+# A copy of free data with each image-like text null, its redaction pushed
+# with the path that leads to it.
+sub _redact_texts {
+  my ( $self, $value, $path, $redacted ) = @_;
+  return $value if !defined $value || blessed $value;
+  if ( ref $value eq 'HASH' ) {
+    # an image block of a provider is image content, not a text: refused by _any
+    return $value if $self->_image_block($value) || exists $value->{image_url};
+    return { map { $_ => $self->_redact_texts( $value->{$_}, [ @$path, $_ ], $redacted ) } sort keys %$value };
+  }
+  if ( ref $value eq 'ARRAY' ) {
+    return [ map { $self->_redact_texts( $value->[$_], [ @$path, $_ ], $redacted ) } 0 .. $#$value ];
+  }
+  return $value if ref $value;
+  my $redaction = $self->_redaction($value) or return $value;
+  push @$redacted, { path => $path, %$redaction };
+  return undef;
 }
 
 sub finish {
@@ -646,6 +705,9 @@ sub merge {
           }
           # a field added after version 1 is null in an older report: the other's value holds
           my ( $have, $other ) = ( { %{ $mc->{repetitions}[$i] } }, { %$r } );
+          # a transcript is kept only on request: null takes the other's, with its redactions
+          $class->_take_transcript( $have, $other );
+          $class->_take_transcript( $other, $have );
           for my $f ( $class->_optional_repetition_fields ) {
             $have->{$f}  = $r->{$f} unless defined $have->{$f};
             $other->{$f} = $have->{$f} unless defined $other->{$f};
@@ -681,11 +743,22 @@ report is kept once when it is identical apart from the volatile fields, and
 croaks when it differs; so does a different C<repeat> or case meta for the same
 run, except that a C<difficulty> of C<null> (a report written before the field
 came, k57) takes the other report's value, and so does a repetition's C<answer>
-of C<null> (k90). The merged run's C<status> is the worst of its parts (C<aborted> over C<cancelled> over C<complete>), C<error> the first one given;
+of C<null> (k90) and its C<transcript> of C<null> (kept only on request, k119:
+it takes the other's together with that one's C<redacted> C<transcript>). The merged run's C<status> is the worst of its parts (C<aborted> over C<cancelled> over C<complete>), C<error> the first one given;
 C<started_at> is the earliest, C<finished_at> the latest (compared as text, as
 this module writes them in UTC), C<generator> that of the first report.
 
 =cut
+
+sub _take_transcript {
+  my ( $self, $to, $from ) = @_;
+  return if defined $to->{transcript} || !defined $from->{transcript};
+  $to->{transcript} = $from->{transcript};
+  my $redacted = ref $from->{redacted} eq 'HASH' ? $from->{redacted}{transcript} : undef;
+  return unless $redacted;
+  $to->{redacted} = { %{ $to->{redacted} || {} }, transcript => $redacted };
+  return;
+}
 
 sub _optional_case_fields {
   my $f = $SPEC{case}{fields};
@@ -783,9 +856,7 @@ sub _any {
   croak __PACKAGE__.' '.$where.' holds an object ('.ref($value).'); only plain data goes into a report'
     if blessed $value;
   if ( ref $value eq 'HASH' ) {
-    croak __PACKAGE__.' '.$where.' holds base64 image content'
-      if ( ref $value->{source} eq 'HASH' && ( $value->{source}{type} // '' ) eq 'base64' )
-      || grep { exists $value->{$_} } qw( inline_data inlineData b64_json );
+    croak __PACKAGE__.' '.$where.' holds base64 image content' if $self->_image_block($value);
     return { map { $_ => $self->_any( $value->{$_}, $where.'.'.$_, $strict ) } keys %$value };
   }
   if ( ref $value eq 'ARRAY' ) {
@@ -794,6 +865,13 @@ sub _any {
   croak __PACKAGE__.' '.$where.' holds a '.ref($value).' reference' if ref $value;
   $self->_check_text( $value, $where );
   return $value;
+}
+
+# A provider's image block carrying base64.
+sub _image_block {
+  my ( $self, $value ) = @_;
+  return ( ref $value->{source} eq 'HASH' && ( $value->{source}{type} // '' ) eq 'base64' )
+    || grep { exists $value->{$_} } qw( inline_data inlineData b64_json );
 }
 
 sub _check_text {
@@ -891,6 +969,27 @@ and C<bytes> are those of the text as the model sent it, before the cut.
 
 A repetition without a redaction has no C<redacted> field. Reading a report,
 an C<answer> holding image content is still refused.
+
+A transcript kept with L</with_transcript> (ADR 0006, amendment k119) is
+redacted text by text, with the same two kinds: every text anywhere in it
+(a message's C<content>, a part's C<text>, a tool call's C<arguments>, a tool
+output) that holds a C<data:> URL or is one text looking like raw base64
+becomes C<null>, and the repetition's C<redacted> gains C<transcript>, one
+entry per text in the order of the transcript, with C<path> -- the segments
+that lead to the text in the written transcript, numbers for list positions,
+texts for keys:
+
+    { transcript => [ { role => 'user', content => 'Fix it.' }, …,
+                      { role => 'assistant', content => undef } ], …,
+      redacted => { transcript => [
+        { path => [ 4, 'content' ], kind => 'base64-like', sha256 => '…', bytes => 1200 } ] } }
+
+C<sha256> and C<bytes> are those of the text as it was. The rest of the
+transcript stays as it is. A provider's image block in it (C<image_url>,
+C<< source => { type => 'base64' } >>, C<inline_data>, C<inlineData>,
+C<b64_json>) is image content, not a text: it is still refused. A repetition
+handed to L</add_run> again (a resume) keeps its redactions; without
+L</with_transcript> it keeps neither the transcript nor their redactions.
 
 =seealso
 

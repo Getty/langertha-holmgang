@@ -180,3 +180,9 @@ or an engine constructed with its own temperature is a setup error (exit 2). Nei
 `temperature=null` nor `temperature=omit` means omission. An unnamed variant uses the existing
 canonical rendering of its normalised list in its generated name; a named variant such as the
 example keeps its given name.
+
+**Amendment 2026-12-15 (k119).** Chosen by the worker. `--transcript` moves out of "Not now":
+`holmgang run --transcript` sets `Batch::with_transcript`, which hands it to
+`Report::with_transcript`, and keeps each repetition's transcript in the report with the
+redaction of ADR 0006 (amendment k119). Off by default: every `transcript` is `null`, also for
+results a `--resume` takes over.

@@ -104,6 +104,32 @@ subtest 'a report without the final answer merges with one that has it (k90)' =>
   ok !eval { $CLASS->merge( $new, $other ); 1 }, 'two different answers still differ';
 };
 
+subtest 'a report without transcripts merges with one that has them (k119)' => sub {
+  my $bare = report( results => [ [ 'c-1', 1, 'failed' ], [ 'c-1', 2, 'passed' ] ] );
+  my $with = report( results => [ [ 'c-1', 1, 'failed' ], [ 'c-1', 2, 'passed' ] ] );
+  my $redaction = { path => [ 1, 'content' ], kind => 'base64-like', sha256 => 'ab' x 32, bytes => 1200 };
+  for my $r ( @{ $with->runs->[0]{cases}[0]{repetitions} } ) {
+    $r->{transcript} = [ { role => 'user', content => 'Fix it.' }, { role => 'assistant', content => undef } ];
+    $r->{redacted}   = { transcript => [$redaction] };
+  }
+  $with = $CLASS->from_json( $with->to_json );
+  for my $pair ( [ $bare, $with ], [ $with, $bare ] ) {
+    my $m = eval { $CLASS->merge(@$pair) };
+    ok $m, 'the same repetitions merge' or diag $@;
+    next unless $m;
+    is_deeply reps( $m, 'c-1' ), [ '1:failed', '2:passed' ], 'kept once';
+    is_deeply [ map { $_->{transcript}[0]{content} } @{ $m->runs->[0]{cases}[0]{repetitions} } ], [ ('Fix it.') x 2 ],
+      'the kept transcript holds';
+    is_deeply [ map { $_->{redacted} } @{ $m->runs->[0]{cases}[0]{repetitions} } ], [ ( { transcript => [$redaction] } ) x 2 ],
+      '... with its redactions';
+    is $CLASS->from_json( $m->to_json )->to_json, $m->to_json, '... and round-trips';
+  }
+  ok !defined $bare->runs->[0]{cases}[0]{repetitions}[0]{transcript}, 'the inputs stay as they were';
+  my $other = $CLASS->from_json( $with->to_json );
+  $other->runs->[0]{cases}[0]{repetitions}[0]{transcript}[0]{content} = 'Something else.';
+  ok !eval { $CLASS->merge( $with, $other ); 1 }, 'two different transcripts still differ';
+};
+
 subtest 'different targets stay apart' => sub {
   my $a = report( results => [ [ 'c-1', 1, 'passed' ] ] );
   my $b = report( label => 'mock-b', results => [ [ 'c-1', 1, 'failed' ] ], cases => [ 'c-1', 'c-2' ] );

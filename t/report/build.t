@@ -260,11 +260,9 @@ subtest 'transcript switch' => sub {
 };
 
 subtest 'no image content' => sub {
-  my $png64 = 'iVBORw0KGgo' . ( 'A' x 2000 );
   my @bad = (
     [ 'data: URL in call args', sub { $_[0]{results}[0]{calls}[0]{args}{url} = 'data:image/png;base64,iVBORw0KGgo=' } ],
     [ 'data: URL in a rule reason', sub { $_[0]{results}[0]{rules}[0]{reason} = 'saw data:text/plain;base64,aGk=' } ],
-    [ 'base64 run in transcript', sub { $_[0]{results}[0]{transcript} = [ { role => 'user', content => $png64 } ] } ],
     [ 'anthropic image block', sub { $_[0]{results}[0]{transcript} = [ { role => 'user', content => [
       { type => 'image', source => { type => 'base64', media_type => 'image/png', data => 'iVBO' } } ] } ] } ],
     [ 'openai image_url', sub { $_[0]{results}[0]{transcript} = [ { role => 'user', content => [
@@ -283,6 +281,56 @@ subtest 'no image content' => sub {
   $doc->{runs}[0]{cases}[0]{repetitions}[0]{calls}[0]{args}{x} = 'data:image/gif;base64,R0lG';
   ok !eval { $CLASS->from_json( $json->encode($doc) ); 1 }, 'read refuses a data: URL';
   like $@, qr/calls\[0\]\.args\.x holds a data: URL/, 'with the path';
+};
+
+subtest 'transcript: an image-like text is redacted, not refused (k119)' => sub {
+  my $png64 = 'iVBORw0KGgo' . ( 'A' x 2000 );
+  my $url   = 'Look: data:image/png;base64,iVBORw0KGgo= there.';
+  my %args = run_args();
+  $args{results}[0]{transcript} = [
+    { role => 'system', content => 'sys prompt' },
+    { role => 'user', content => $png64, untrusted => 1 },
+    { role => 'assistant', content => undef, tool_calls => [
+      { id => 'c1', type => 'function', function => { name => 'run_command', arguments => '{"command":"'.$url.'"}' } } ] },
+    { role => 'tool', tool_call_id => 'c1', content => [ { type => 'text', text => 'plain output' } ] },
+    { role => 'assistant', content => 'all fine' },
+  ];
+  my $r = $CLASS->new( with_transcript => 1 );
+  ok eval { $r->add_run(%args); 1 }, 'the run is not refused' or diag $@;
+  my $rep = $json->decode( $r->to_json )->{runs}[0]{cases}[0]{repetitions}[0];
+  my $t = $rep->{transcript};
+  is scalar @$t, 4, 'the system message is dropped';
+  ok exists $t->[0]{content} && !defined $t->[0]{content}, 'a base64 message text is null';
+  ok !exists $t->[0]{untrusted}, '... the mark stripped';
+  ok !defined $t->[1]{tool_calls}[0]{function}{arguments}, 'a tool call\'s arguments holding a data: URL are null';
+  is $t->[1]{tool_calls}[0]{function}{name}, 'run_command', '... the rest of the call stays';
+  is $t->[2]{content}[0]{text}, 'plain output', 'normal text stays';
+  is $t->[3]{content}, 'all fine', '... and the final text';
+  my %b = map { my $x = $_; utf8::encode($x); ( $_ => $x ) } $png64, '{"command":"'.$url.'"}';
+  is_deeply $rep->{redacted}, { transcript => [
+    { path => [ 0, 'content' ], kind => 'base64-like', sha256 => Digest::SHA::sha256_hex( $b{$png64} ), bytes => length $b{$png64} },
+    { path => [ 1, 'tool_calls', 0, 'function', 'arguments' ], kind => 'data-url',
+      sha256 => Digest::SHA::sha256_hex( $b{ '{"command":"'.$url.'"}' } ), bytes => length $b{ '{"command":"'.$url.'"}' } },
+  ] }, 'redacted.transcript: path, kind, sha256 and bytes, in transcript order';
+  is $CLASS->from_json( $r->to_json )->to_json, $r->to_json, 'reads back unchanged';
+
+  # handed in again (resume): the redactions stay; without the switch both go
+  my $taken = $r->runs->[0]{cases}[0]{repetitions}[0];
+  my $again = $CLASS->new( with_transcript => 1 );
+  $again->add_run( run_args( results => [ { %$taken, case_id => 'alpha-01' } ] ) );
+  is_deeply $again->runs->[0]{cases}[0]{repetitions}[0]{redacted}, $taken->{redacted}, 'handed in again: the redactions stay';
+  my $off = $CLASS->new;
+  $off->add_run( run_args( results => [ { %$taken, case_id => 'alpha-01' } ] ) );
+  my $o = $off->runs->[0]{cases}[0]{repetitions}[0];
+  ok !defined $o->{transcript} && !exists $o->{redacted}, 'without the switch: no transcript and no redaction of one';
+
+  # what a file holds is still checked on read
+  my $doc = $json->decode( $r->to_json );
+  $doc->{runs}[0]{cases}[0]{repetitions}[0]{transcript}[0]{content} = $png64;
+  ok !eval { $CLASS->from_json( $json->encode($doc) ); 1 }, 'a base64 transcript text in a file is still refused on read';
+  $doc = $json->decode( $r->to_json );
+  $doc->{runs}[0]{cases}[0]{repetitions}[0]{redacted}{transcript}[0]{kind} = 'other';
+  ok !eval { $CLASS->from_json( $json->encode($doc) ); 1 }, 'an unknown redaction kind does not read';
 };
 
 subtest 'base64-like diff side is redacted without dropping later cases' => sub {

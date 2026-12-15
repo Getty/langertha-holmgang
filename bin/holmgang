@@ -226,6 +226,17 @@ C<run>: repetitions per suite, 1 to 100; default the suite's C<repeat>, else 1.
 
 C<run>: write the JSON report there.
 
+=opt --transcript
+
+C<run>: keep each repetition's transcript in the report -- the conversation
+as the target saw it, without the system prompt; never the state, the rules
+or the solutions. A text in it that holds a C<data:> URL or looks like raw
+base64 becomes C<null> and is named under the repetition's C<redacted>
+(C<transcript>: path, kind, sha256, bytes). Off by default: every
+C<transcript> is C<null>, also of the results a C<--resume> takes over. A
+transcript holds what the model wrote and the tool outputs it read: a report
+with transcripts is as private as its cases.
+
 =opt --seed ID=N
 
 C<lint>, C<run>, C<export-yaml>, repeatable: replace the seed of every

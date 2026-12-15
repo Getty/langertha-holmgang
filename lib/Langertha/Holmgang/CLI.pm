@@ -175,7 +175,7 @@ sub help {
     '                    [--model M] [--url U] [--option K=V]... [--label L]',
     '                    [--variant [NAME:]K=V]... [--repeat N] [--concurrency N]',
     '                    [--resume earlier.json] [--report out.json] [--seed ID=N]...',
-    '                    [--max-consecutive-errors N]',
+    '                    [--max-consecutive-errors N] [--transcript]',
     '                    [--sandbox docker|podman [--sandbox-image IMAGE]]',
     '       holmgang report <report.json>... [--by topic] [--format text|markdown|json] [--suite <dir>]...',
     '       holmgang export-yaml <suite-dir>... --out <dir> [--seed ID=N]...',
@@ -446,7 +446,8 @@ sub cmd_run {
   my ( $self, @argv ) = @_;
   my ( $o, $bad ) = $self->_options( \@argv,
     'suite=s@', 'target=s', 'model=s', 'url=s', 'option=s@', 'label=s', 'variant=s@', 'repeat=i',
-    'concurrency=i', 'resume=s', 'report=s', 'seed=s@', 'sandbox=s', 'sandbox-image=s', 'max-consecutive-errors=i' );
+    'concurrency=i', 'resume=s', 'report=s', 'seed=s@', 'sandbox=s', 'sandbox-image=s', 'max-consecutive-errors=i',
+    'transcript' );
   return $self->_usage_error($bad) if $bad;
   return $self->_usage_error( 'unexpected argument: '.$argv[0] ) if @argv;
   return $self->_usage_error('run needs at least one --suite') unless @{ $o->{suite} || [] };
@@ -525,6 +526,7 @@ sub cmd_run {
       ( defined $o->{repeat} ? ( repeat => $o->{repeat} ) : () ),
       ( defined $o->{'max-consecutive-errors'} ? ( max_consecutive_errors => $o->{'max-consecutive-errors'} ) : () ),
       ( $resume ? ( resume => $resume ) : () ),
+      ( $o->{transcript} ? ( with_transcript => 1 ) : () ),
       ( $sandbox ? ( sandbox => $sandbox, sandbox_label => $sandbox_label ) : () ),
       on_event => $on_event,
     );
@@ -621,7 +623,11 @@ variants (C<--variant>; for a mock, C<context_window=N> gives it a context
 window, L<Langertha::Holmgang::Runner/mock_engine>), and plays them through L<Langertha::Holmgang::Batch>:
 every case C<--repeat> times (default the suite's C<repeat>, else 1) under
 every variant, at most C<--concurrency> requests at once (default 1, one
-engine per slot), continuing the report of C<--resume>. With C<--sandbox docker> (or C<podman>, the
+engine per slot), continuing the report of C<--resume>. With C<--transcript>
+the report keeps each repetition's transcript (L<Langertha::Holmgang::Batch/with_transcript>),
+every text in it that holds a C<data:> URL or looks like raw base64 redacted
+(L<Langertha::Holmgang::Report/IMAGES>); without it every C<transcript> is
+C<null>. With C<--sandbox docker> (or C<podman>, the
 image with C<--sandbox-image>) a real program the Linux simulator does not
 model runs in a container instead of ending as a gap
 (L<Langertha::Holmgang::Sandbox::Docker>, ADR 0011); the command refuses to
