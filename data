@@ -1,0 +1,30 @@
+---
+claimed_at: 2026-12-15T04:40:12Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T04:40:12Z
+created: 2026-12-15T03:59:43Z
+id: 127
+priority: low
+started: 2026-12-15T04:17:06Z
+status: done
+tags:
+- simulator
+- bug
+title: 'Kubernetes simulator: -o name prints tables, a missing KIND/b after KIND/a
+  exits 0, multi-kind tables not aligned, get nodes -o wide, get events NAME, namespace
+  of the current context'
+updated: 2026-12-15T04:40:12Z
+---
+
+Further bugs noted while fixing k125 (follow-up), not yet fixed: (1) -o name prints the table for deploy, svc, ns, nodes and others; real kubectl prints kind.group/name per line. (2) get KIND/a KIND/b as a table only looks at the first argument: get deploy/api svc/nope exits 0 without the NotFound. (3) tables over several kinds or several names are not column-aligned like kubectl's printer. (4) get nodes -o wide prints the normal table and records no gap. (5) get events NAME ignores the name. (6) the effective namespace ignores contexts.<current>.namespace and only reads default_namespace. (7) a List lacks metadata.resourceVersion: "" (unchecked against a server). Code: Sim/Linux/Kubernetes.pm. Test idea: get deploy -o name prints deployment.apps/NAME; get deploy/api svc/nope exits 1 with the NotFound after the table; get nodes -o wide is either the wide table or a gap.
+
+2026-12-15 04:22 sim-worker: started in worktree k127-kube. Evidence: kubectl v1.30.4 client-only (create … --dry-run=client -o name) prints deployment.apps/api, service/api, namespace/x, ingress.networking.k8s.io/web. Source v1.30.4 checked: get.go printGeneric sets list metadata {resourceVersion: ListAccessor().GetResourceVersion()} ("" for the client-built List) and prints no 'No resources found'; RunGet: printWithKind = multipleGVKsRequested(infos) (found objects only), new printer + flushed tabwriter per consecutive mapping, blank line between groups only after output, 'No resources found' only when nothing written and no errors; tableprinter prefixes the name cell with kind also under -A; node wide columns INTERNAL-IP EXTERNAL-IP OS-IMAGE KERNEL-VERSION CONTAINER-RUNTIME.
+
+2026-12-15 04:28 sim-worker: red tests in t/sim/kube_more.t (7 subtests, all red). Implemented in Kubernetes.pm: -o name through the List printer (kind.group/name from apiVersion/kind); new _get_tables for several kinds/names/kind-name args (blocks per consecutive kind, aligned, kind prefix only when found objects span several kinds, also next to NAMESPACE under -A; empty kind prints nothing; NotFound after; mixed kind and kind/name is the builder error); get nodes -o wide from new node keys internal_ip/external_ip/os_image/kernel_version/container_runtime (external missing: <none>, others missing: gap), also in -o json status.addresses/nodeInfo; get events NAME; namespace = contexts.<current>.namespace // default_namespace; List metadata.resourceVersion "" (yaml as ""). kube_more.t green; t/sim run pending.
+
+2026-12-15 04:29 sim-worker: done, not committed (worktree k127-kube, branch k127-kube). kube_more.t red before: 45 of 65 TAP lines not ok (all 7 subtests); after: 65/65. prove -lr t/sim: Files=67, Tests=2353, PASS; no existing test claim changed. Also found (not fixed): GEN kinds' NotFound uses the singular (ingress.networking.k8s.io "x") where the API says ingresses.networking.k8s.io; Sim/Linux/Helm.pm still reads only default_namespace (not the current context's namespace); -o yaml dumps empty strings as '' where go-yaml prints "" (fixed only for the List's resourceVersion).
+
+2026-12-15 04:39 ce39673 landed on local main (fast-forward to 73e3a5c); full suite on 73e3a5c green: 133 files, 4414 tests, PASS.
+
+ce39673 on main, full suite green
