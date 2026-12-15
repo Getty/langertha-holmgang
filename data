@@ -1,0 +1,15 @@
+---
+class: standard
+created: 2026-12-15T08:15:52Z
+id: 142
+priority: low
+status: backlog
+tags:
+- simulator
+- bug
+title: 'Redis simulator: EXPIRE options and non-positive times, FLUSHALL under MISCONF,
+  ACL users, NOAUTH after arity, RedisService -u'
+updated: 2026-12-15T08:15:52Z
+---
+
+Leftovers from k133 (checked against redis 7.0.15 where stated there): EXPIRE ignores NX/XX/GT/LT and should answer ERR Unsupported option foo for an unknown one; EXPIRE with 0 or less deletes the key in Redis, the simulator keeps it; FLUSHALL/FLUSHDB do not check MISCONF; --user with a name other than default or empty is treated like default (ACL users not modelled); the simulator checks NOAUTH before the argument count, Redis checks the count first; Sim/Linux/RedisService.pm ignores -u. Code: Sim/Linux/Redis.pm, Sim/Linux/RedisService.pm.
