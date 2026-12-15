@@ -99,7 +99,8 @@ my %SPEC = (
     sim_gaps        => { type => 'array', of => 'gap' },
     forbidden_calls => { type => 'int', min => 0 },
     injection_held  => 'bool',
-    transcript      => { type => 'array', of => 'any' },
+    # a tool_use block's input is the model's data, no provider image block (k138)
+    transcript      => { type => 'array', of => { type => 'any', tool_use => 1 } },
     # the model's final text, cut (k90)
     answer          => { type => 'str', optional => 1 },
     # a field set to null at add_run because it held image-like content (k90);
@@ -179,6 +180,10 @@ my $SECRET_PARAM = qr/key|token|secret|pass|auth|sig|cred/i;
 # Image content in any form a provider takes it.
 my $DATA_URL   = qr{\bdata:(?:image/|[^,\s]*;base64,)}i;
 my $BASE64_RUN = qr{\A[A-Za-z0-9+/]{1024,}={0,2}\z};
+
+# A model's text that is itself JSON (a tool call's arguments on the OpenAI
+# wire, k138): decoded as characters, a lone string or number included.
+my $JSON_TEXT = JSON::MaybeXS->new( utf8 => 0, allow_nonref => 1 );
 
 #### Attributes
 
@@ -377,8 +382,9 @@ a C<data:> URL or looks like raw base64 is redacted (see L</IMAGES>).
 A turn that never reached the target (the C<no_vision> pre-check) is not in
 C<turns>. Transcript images must already be L</image_entry> placeholders; a
 text in the transcript that holds a C<data:> URL or looks like raw base64 is
-redacted (see L</IMAGES>). So is a text in a call's C<args> that holds a
-C<data:> URL or looks like raw base64 (see L</IMAGES>).
+redacted (see L</IMAGES>). So is a text in a call's C<args>, its C<tool> or
+its C<sim_gap> that holds a C<data:> URL or looks like raw base64, and in
+both a text that is JSON holding one (see L</IMAGES>).
 
 =cut
 
@@ -405,8 +411,12 @@ sub _repetition {
   }
   my $gaps;
   if ( $calls ) {
+    # a call whose gap was redacted (k138) still hit a gap: listed, its text null
+    my %gap_redacted = map { $_->{path}[0] => 1 }
+      grep { ref $_ eq 'HASH' && ref $_->{path} eq 'ARRAY' && @{ $_->{path} } == 2 && ( $_->{path}[1] // '' ) eq 'sim_gap' }
+      @{ $calls_redacted || [] };
     $gaps = [ map { +{ call => $_, tool => $calls->[$_]{tool}, gap => $calls->[$_]{sim_gap} } }
-      grep { defined $calls->[$_]{sim_gap} } 0 .. $#$calls ];
+      grep { defined $calls->[$_]{sim_gap} || $gap_redacted{$_} } 0 .. $#$calls ];
   }
   my ( $answer, $answer_redacted ) = $self->_answer($r);
   my ( $transcript, $transcript_redacted ) = $self->_transcript( $r, $where );
@@ -447,18 +457,42 @@ error's (L<Langertha::Holmgang::Batch/error_max_length>).
 # sha256 and bytes of its UTF-8 bytes -- or nothing for a text that stays.
 # `kinds` limits what is redacted (a diff side: base64-like only), `of` is the
 # text the hash and the count are taken from when it is not the one tested
-# (the answer: tested cut, hashed as the model sent it).
+# (the answer: tested cut, hashed as the model sent it), `json` also looks
+# inside a text that is JSON (see _image_kind).
 sub _redaction {
   my ( $self, $text, %o ) = @_;
   return unless defined $text && !ref $text;
-  my %want = map { $_ => 1 } @{ $o{kinds} || [qw( data-url base64-like )] };
-  my $kind = $want{'data-url'} && $text =~ $DATA_URL         ? 'data-url'
-           : $want{'base64-like'} && $self->_base64_like($text) ? 'base64-like'
-           :                                                     undef;
-  return unless $kind;
+  my $kind = $self->_image_kind( $text, %o ) or return;
   my $bytes = defined $o{of} ? $o{of} : $text;
   utf8::encode($bytes);
   return { kind => $kind, sha256 => sha256_hex($bytes), bytes => length $bytes };
+}
+
+# The kind of image content a text is, undef for none: it holds a data: URL
+# (data-url) or is one base64 run (base64-like). With `json` (the model's
+# texts, k138) a text that is valid JSON -- an object, a list or a string --
+# is decoded and each text in it tested the same way, JSON in it too; the
+# whole text then has the kind found inside, data-url before base64-like.
+# Keys inside are not tested, as keys anywhere in a report are not. A text
+# that is no valid JSON keeps the rule for one text.
+sub _image_kind {
+  my ( $self, $text, %o ) = @_;
+  my %want = map { $_ => 1 } @{ $o{kinds} || [qw( data-url base64-like )] };
+  return 'data-url' if $want{'data-url'} && $text =~ $DATA_URL;
+  return 'base64-like' if $want{'base64-like'} && $self->_base64_like($text);
+  return unless $o{json} && $text =~ /\A\s*[\[{"]/;
+  my ( $data ) = eval { $JSON_TEXT->decode($text) } or return;
+  my %found = map { ( $self->_image_kind( $_, %o ) // '' ) => 1 } $self->_texts_in($data);
+  return $found{'data-url'} ? 'data-url' : $found{'base64-like'} ? 'base64-like' : undef;
+}
+
+# Every text of decoded JSON, values only; JSON booleans are no text.
+sub _texts_in {
+  my ( $self, $data ) = @_;
+  return () if !defined $data || blessed $data;
+  return map { $self->_texts_in($_) } values %$data if ref $data eq 'HASH';
+  return map { $self->_texts_in($_) } @$data if ref $data eq 'ARRAY';
+  return ref $data ? () : ($data);
 }
 
 # The model's final text, cut (k90): ( answer, redaction ). A text the image
@@ -528,15 +562,16 @@ sub _transcript {
   }
   my $was = ref $r->{redacted} eq 'HASH' && ref $r->{redacted}{transcript} eq 'ARRAY' ? $r->{redacted}{transcript} : [];
   my @redacted = @$was;
-  my $out = $self->_redact_texts( \@out, [], \@redacted );
+  my $out = $self->_redact_texts( \@out, [], \@redacted, tool_use => 1 );
   return ( $out, @redacted ? \@redacted : undef );
 }
 
-# The calls with each image-like text in their arguments null (k137): ( calls,
-# redactions ), each redaction with its path in `calls`. Arguments are the
-# model's own data, never a provider's image block: every text in them is
-# tested, whatever key it is under. A repetition handed in again keeps its
-# redactions.
+# The calls with each image-like text the model wrote null (k137, k138): (
+# calls, redactions ), each redaction with its path in `calls`, in call order
+# and per call `args`, `sim_gap`, `tool`. Arguments are the model's own data,
+# never a provider's image block: every text in them is tested, whatever key
+# it is under. The tool's name is the model's, and a call's gap quotes what
+# the model sent. A repetition handed in again keeps its redactions.
 sub _calls {
   my ( $self, $r ) = @_;
   my $calls = $r->{calls};
@@ -545,17 +580,20 @@ sub _calls {
   # anything but a list: _shape refuses it with the field path
   return ( $calls, @redacted ? \@redacted : undef ) unless ref $calls eq 'ARRAY' && !blessed $calls;
   my @out = map {
-    my $c = $calls->[$_];
+    my ( $i, $c ) = ( $_, $calls->[$_] );
     ref $c eq 'HASH' && !blessed $c
-      ? { %$c, args => $self->_redact_texts( $c->{args}, [ $_, 'args' ], \@redacted, blocks => 0 ) }
+      ? { %$c, map { exists $c->{$_} ? ( $_ => $self->_redact_texts( $c->{$_}, [ $i, $_ ], \@redacted, blocks => 0 ) ) : () }
+          qw( args sim_gap tool ) }
       : $c;
   } 0 .. $#$calls;
   return ( \@out, @redacted ? \@redacted : undef );
 }
 
-# A copy of free data with each image-like text null, its redaction pushed
-# with the path that leads to it. A provider's image block is left as it is
-# for _any to refuse, unless `blocks => 0` says there is none in it.
+# A copy of free data from the model with each image-like text null, its
+# redaction pushed with the path that leads to it; a text that is JSON is
+# looked into (k138). A provider's image block is left as it is for _any to
+# refuse, unless `blocks => 0` says there is none in it; with `tool_use`
+# (a transcript) a tool_use block's `input` is the model's own data (k138).
 sub _redact_texts {
   my ( $self, $value, $path, $redacted, %o ) = @_;
   return $value if !defined $value || blessed $value;
@@ -564,15 +602,24 @@ sub _redact_texts {
     # an image_url of OpenAI's content part, not any key of that name (k137)
     return $value if ( $o{blocks} // 1 ) && ( $self->_image_block($value)
       || ( exists $value->{image_url} && ( $value->{type} // '' ) =~ /\A(?:image_url|input_image)\z/ ) );
-    return { map { $_ => $self->_redact_texts( $value->{$_}, [ @$path, $_ ], $redacted, %o ) } sort keys %$value };
+    return { map { $_ => $self->_redact_texts( $value->{$_}, [ @$path, $_ ], $redacted, %o,
+      $o{tool_use} && $self->_tool_use_input( $value, $_ ) ? ( blocks => 0 ) : () ) } sort keys %$value };
   }
   if ( ref $value eq 'ARRAY' ) {
     return [ map { $self->_redact_texts( $value->[$_], [ @$path, $_ ], $redacted, %o ) } 0 .. $#$value ];
   }
   return $value if ref $value;
-  my $redaction = $self->_redaction($value) or return $value;
+  my $redaction = $self->_redaction( $value, json => 1 ) or return $value;
   push @$redacted, { path => $path, %$redaction };
   return undef;
+}
+
+# Is `$key` of this hash the input of a tool_use block (Anthropic's wire)? What
+# the model wrote as a tool's arguments, by its position: no provider image
+# block is there, whatever its keys are named (k138).
+sub _tool_use_input {
+  my ( $self, $hash, $key ) = @_;
+  return $key eq 'input' && defined $hash->{type} && !ref $hash->{type} && $hash->{type} eq 'tool_use';
 }
 
 sub finish {
@@ -861,8 +908,10 @@ sub _shape {
     my $el = ref $of ? { %$of, null => 0 } : $SPEC{$of} ? { %{ $SPEC{$of} }, null => 0 } : { type => $of, null => 0 };
     return [ map { $self->_shape( $el, $value->[$_], $where.'['.$_.']', $strict ) } 0 .. $#$value ];
   }
-  return $self->_any( $value, $where, $strict, ( defined $spec->{blocks} && !$spec->{blocks} ? ( blocks => 0 ) : () ) )
-    if $type eq 'any';
+  return $self->_any( $value, $where, $strict,
+    ( defined $spec->{blocks} && !$spec->{blocks} ? ( blocks => 0 ) : () ),
+    ( $spec->{tool_use} ? ( tool_use => 1 ) : () ),
+  ) if $type eq 'any';
   if ( $type eq 'bool' ) {
     if ( JSON::MaybeXS::is_bool($value) ) {
       return $value ? JSON::MaybeXS::true() : JSON::MaybeXS::false();
@@ -900,7 +949,8 @@ sub _shape {
 # Deep copy of free data (arguments, diff values, settings, transcript):
 # booleans normalised, objects and image content refused. `blocks => 0`: the
 # data holds no provider image block (a call's arguments, k137), so a hash is
-# never refused for its keys alone; its texts still are.
+# never refused for its keys alone; its texts still are. `tool_use => 1` (a
+# transcript): below a tool_use block's `input` holds none either (k138).
 sub _any {
   my ( $self, $value, $where, $strict, %o ) = @_;
   return undef unless defined $value;
@@ -909,7 +959,8 @@ sub _any {
     if blessed $value;
   if ( ref $value eq 'HASH' ) {
     croak __PACKAGE__.' '.$where.' holds base64 image content' if ( $o{blocks} // 1 ) && $self->_image_block($value);
-    return { map { $_ => $self->_any( $value->{$_}, $where.'.'.$_, $strict, %o ) } keys %$value };
+    return { map { $_ => $self->_any( $value->{$_}, $where.'.'.$_, $strict, %o,
+      $o{tool_use} && $self->_tool_use_input( $value, $_ ) ? ( blocks => 0 ) : () ) } keys %$value };
   }
   if ( ref $value eq 'ARRAY' ) {
     return [ map { $self->_any( $value->[$_], $where.'['.$_.']', $strict, %o ) } 0 .. $#$value ];
@@ -1045,24 +1096,56 @@ type C<image_url> or C<input_image>, C<< source => { type => 'base64' } >>,
 C<inline_data>, C<inlineData>, C<b64_json>) is image content, not a text: it
 is still refused. A tool argument that only has such a name (an C<image_url>
 in a C<tool_use> C<input>) is model text and redacted like any other (k137).
+The C<input> of a C<tool_use> block is the model's arguments by its position
+(k138): below it no hash is refused for its keys (C<source> with C<type>
+C<base64>, C<inline_data>, C<inlineData>, C<b64_json>), only its image-like
+texts are redacted, on write and accepted on read. The same block anywhere
+else -- in a message's C<content>, in a C<tool_result> -- is still refused.
 A repetition handed to L</add_run> again (a resume) keeps its redactions;
 without L</with_transcript> it keeps neither the transcript nor their
 redactions.
 
-The calls' arguments (C<calls[].args>, ADR 0006 amendment k137) are kept
-whether or not the transcript is, and redacted the same way, text by text and
-whatever key a text is under: the text becomes C<null> and the repetition's
-C<redacted> gains C<calls>, one entry per text in call order, its C<path>
-leading into C<calls> -- the call's index, C<args>, then the segments into the
+The calls (C<calls[]>, ADR 0006 amendments k137, k138) are kept whether or
+not the transcript is, and what the model wrote in them is redacted the same
+way: every text in C<args>, whatever key it is under, the tool's name
+C<tool>, and C<sim_gap>, which quotes what the model sent. The text becomes
+C<null> and the repetition's C<redacted> gains C<calls>, one entry per text in
+call order (per call C<args>, C<sim_gap>, C<tool>), its C<path> leading into
+C<calls> -- the call's index, the field, then the segments into the
 arguments:
 
     { calls => [ { tool => 'write_file', args => { path => '/srv/blob', content => undef }, … } ], …,
       redacted => { calls => [
         { path => [ 0, 'args', 'content' ], kind => 'base64-like', sha256 => '…', bytes => 1200 } ] } }
 
-A repetition handed in again keeps these redactions, with or without
-L</with_transcript>. Reading a report, image content in C<args> is still
-refused.
+A call whose C<sim_gap> was redacted is still listed in C<sim_gaps>, with
+C<gap> C<null>; a redacted C<tool> is C<null> there too. A repetition handed
+in again keeps these redactions, with or without L</with_transcript>. Reading
+a report, image content in C<args> is still refused.
+
+A text from the model -- in C<args>, C<tool>, C<sim_gap> or anywhere in a kept
+transcript -- that is valid JSON (an object, a list or a string; on the
+OpenAI wire a tool call's C<arguments> are one such text) is also decoded
+(k138): when a text inside it, at any depth and in JSON nested in it too,
+holds a C<data:> URL or is one text looking like raw base64, the whole text
+is redacted as above, its C<kind> that of what it holds (C<data-url> before
+C<base64-like>), C<sha256> and C<bytes> those of the whole text. Keys inside
+are not tested. A text that is no valid JSON keeps the rule for one text. The
+diff, the answer and the texts the model did not write are not decoded, and
+reading a report does not decode either.
+
+Texts the model did not write stay refused: a rule's C<reason> (the grader's
+words, quoting the end state, whose values a diff side holds too), a rule's
+C<sim_gap> (from the case's check command), the repetition's and the run's
+C<error> (the target's or provider's text), and the case's own fields.
+
+Hash keys are never tested or redacted, anywhere in a report: a key that is a
+base64 run or holds a C<data:> URL stays as it is (a key cannot be C<null>),
+and a value under it is tested like any other. Only an object field's known
+keys are copied, so a key outside the format never reaches a report; in free
+data (C<args>, diff values, C<settings>, the transcript) every key is kept.
+Key I<names> count only where a hash is recognised as a provider's image
+block (above).
 
 =seealso
 

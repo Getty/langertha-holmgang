@@ -218,3 +218,31 @@ as `null`, and `Report::merge` takes a `null` case digest as the other side's. `
 is unchanged, so resume needs no case check: a changed case always changes it. `seed` stays
 `null` from `::Batch`, which passes none (k13 amendment). A new optional field, so
 `holmgang_report` stays 1.
+
+**Amendment 2026-12-15 (k138).** Chosen by the worker. A text the model wrote — in
+`calls[].args`, `calls[].tool`, `calls[].sim_gap` or anywhere in a kept transcript — that is
+valid JSON (an object, a list or a string; on the OpenAI wire a tool call's `arguments` are
+one such text) is decoded; when a text inside it, at any depth and in JSON nested in it, holds
+a `data:` URL or is one text looking like raw base64, the whole text becomes `null` and is
+named under `redacted.calls` or `redacted.transcript` as in k137, with the `kind` of what it
+holds (`data-url` before `base64-like`; no new kind, since a reader refuses an unknown one)
+and the `sha256` and `bytes` of the whole text. A text that is no valid JSON keeps the rule
+for one text. The diff and the answer are not decoded, and neither is a report being read. In
+a transcript the `input` of a `tool_use` block is the model's arguments by its position: below
+it no hash is refused for its keys (`source` with `type: base64`, `inline_data`, `inlineData`,
+`b64_json`), on write and on read; the same block anywhere else is still refused. `calls[].tool`
+(the name the model sent) and `calls[].sim_gap` (it quotes the model's call) are redacted with
+paths `[<call index>, "tool"]` and `[<call index>, "sim_gap"]`, per call in the order `args`,
+`sim_gap`, `tool`; such a call stays in `sim_gaps` with `null` in the redacted field. Still
+refused, because the model did not write them: `rules[].reason` (the grader's text quoting the
+end state, whose values `diff` holds and refuses as a `data:` URL since k94), `rules[].sim_gap`
+(the case's check command), and the repetition's and the run's `error` (the target's text,
+which may quote the case's own images). What the code does with hash keys, unchanged: they are
+never tested or redacted. `_shape` copies only the fields of the format, so a key outside it
+never arrives; in free data (`args`, diff values, `variant.settings`, the transcript, decoded
+JSON) every key is kept as it is, even a base64 run or one holding a `data:` URL, because a
+key cannot be `null`, and the value under it is tested like any other; the path segments of
+`redacted.*` are not tested; key *names* count only where a hash is taken for a provider image
+block (`_image_block`; in a transcript also OpenAI's part of `type` `image_url` or
+`input_image`), not in `args` or a `tool_use` input. Optional fields only, so
+`holmgang_report` stays 1.

@@ -225,7 +225,11 @@ Revision history for Langertha-Holmgang
     like raw base64 becomes null, the repetition names it under
     redacted.calls (path, kind, sha256, bytes); the run keeps its results.
     A tool argument named like a provider image field is no longer refused,
-    in the arguments and in a kept transcript.
+    in the arguments and in a kept transcript. A model text that is JSON
+    (tool arguments on the OpenAI wire) is redacted when it holds base64 or
+    a data: URL; provider-block key names inside a tool_use input no longer
+    refuse the report; a call's tool name and its sim_gap are redacted like
+    its arguments, and sim_gaps keeps a call whose gap was redacted.
   - Every case in a report carries its own digest (cases[].digest): the
     case's share of the suite digest plus the suite's defaults and tools,
     so a changed case shows even when another case changed the suite
