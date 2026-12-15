@@ -92,7 +92,7 @@ sub js { my $o = sh( $_[0] ); JSON::MaybeXS->new->decode($o) }
         my ( $o, $ok, $gap ) = sh("wget -qO- 'http://localhost:9090/api/v1/query?query=$q'");
         ok( !$ok && defined $gap, "Luecke: $q" );
     }
-    is( ( sh('wget -qO- http://localhost:9090/api/v1/query') )[0], 'ERROR 400: Bad Request.', 'ohne query: 400' );
+    like( ( sh('wget -O- http://localhost:9090/api/v1/query') )[0], qr/ ERROR 400: Bad Request\.\z/, 'ohne query: 400' );
 }
 
 # --- Alertmanager --------------------------------------------------------------------

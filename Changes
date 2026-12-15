@@ -152,6 +152,14 @@ Revision history for Langertha-Holmgang
     from that device's description; /dev/tcp and nc -z know application
     ports and daemons without TCP listeners; Prometheus
     /api/v1/alertmanagers from the running configuration
+  - Linux simulator: ss lists applications under http: and active .socket
+    units (their TCP ListenStream=); socket units count as listeners for
+    /dev/tcp, nc and wget; systemd-resolved listens on 127.0.0.53:53 and
+    127.0.0.54:53. wget answers an unknown host, the static files of nginx
+    and Prometheus/Alertmanager like GNU Wget 1.21.3: Resolving and
+    Connecting lines, exit status 4 and 8, -q silent, -O FILE left empty on
+    failure, NAME.1 for an existing file; wget -S and --spider against
+    Prometheus/Alertmanager are a simulation gap
 
 0.002    2026-11-19 18:21:03Z
   - cpanfile declares the core modules the code loads but did not list:

@@ -506,7 +506,7 @@ subtest 'last, lastlog, journalctl -k' => sub {
 subtest 'TCP-Probe: Name nicht aufloesbar' => sub {
     fresh();
     $state->{srv}{files}{'/usr/bin/nc'} = { mode => '0755', content => '' };
-    is( scalar sh('wget -O- http://registrar.example.invalid/'), q{wget: unable to resolve host address 'registrar.example.invalid'}, 'wget' );
+    like( scalar sh('wget -O- http://registrar.example.invalid/'), qr{\A--[-\d]+ [:\d]+--  http://registrar\.example\.invalid/\nResolving registrar\.example\.invalid \(registrar\.example\.invalid\)\.\.\. failed: Name or service not known\.\nwget: unable to resolve host address 'registrar\.example\.invalid'\z}, 'wget' );
     is( scalar sh('nc -zv registrar.example.invalid 443'), q{nc: getaddrinfo for host "registrar.example.invalid" port 443: Name or service not known}, 'nc' );
     like( scalar sh(q{bash -c 'echo > /dev/tcp/registrar.example.invalid/443'}), qr/\Abash: registrar\.example\.invalid: Name or service not known\n/, '/dev/tcp' );
     ok( !( sh('getent hosts registrar.example.invalid') )[1], '... wie getent hosts' );

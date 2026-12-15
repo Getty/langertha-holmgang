@@ -228,7 +228,11 @@ application under C<http>, a container, the nginx model; another device once the
 connection succeeds) C<wget> asks the same as C<curl> and prints like GNU Wget 1.21.3:
 C<Resolving>/C<Connecting> lines, C<ERROR nnn> with status 8, network errors with
 status 4, redirects followed, C<-O FILE> created empty when the download fails, without
-C<-O> a file named after the path (C<.1>, C<.2>, … when it exists). C<https://> checks
+C<-O> a file named after the path (C<.1>, C<.2>, … when it exists); the same for the
+static files of nginx and for Prometheus and Alertmanager on the own machine (C<-S> and
+C<--spider> there are a gap). A name the resolver does not know: C<Resolving NAME
+(NAME)... failed: Name or service not known.> and C<wget: unable to resolve host address>,
+status 4. C<https://> checks
 the certificate against the URL's host (not a C<Host:> header) as wget with GnuTLS
 reports it (status 5); C<--no-check-certificate> warns and goes on,
 C<--ca-certificate=FILE> adds a trust anchor. Size and progress lines are not shown.
@@ -250,10 +254,15 @@ state and the current boot), C<journalctl -k> (no kernel messages). B<TCP
 between devices>: C<nc -z>, C</dev/tcp>, C<wget> and C<curl> (where installed) check
 a connection to a device in the state against its firewall (nft, chains with hook
 input: first matching rule, else policy; drop: timed out, reject: refused) and its
-listeners (C<listen>, applications under C<http> while their service runs, defaults per
-program like sshd 22, postgres 5432 — by unit name, program or the basename of C<exec>);
-a service an C<http> entry names has its port there, and daemons without a TCP listener
-(dbus, systemd-logind, getty, cron, …) leave no port unknown. A port nobody of these holds
+listeners (C<listen>, applications under C<http> while their service runs, active
+C<.socket> units on the TCP addresses of their C<ListenStream=>, defaults per
+program like sshd 22, postgres 5432, systemd-resolved 127.0.0.53:53 and 127.0.0.54:53 — by
+unit name, program or the basename of C<exec>); C<ss -tln> shows the applications (with the
+service's program) and the socket units (process C<systemd>, a bare port as C<*:PORT>).
+A service an C<http> entry names has its port there, and daemons without a TCP listener
+(dbus, systemd-logind, getty, cron, …) as well as Debian's socket units with only Unix
+sockets (C<dbus.socket>, C<systemd-journald.socket>, …) leave no port unknown; another
+socket unit without a unit file does. A port nobody of these holds
 is refused; one that a running service on unknown ports could hold, or a rule that is not
 modelled, is a gap; a name the resolver
 does not know (like C<getent hosts>) does not resolve. B<A target outside the state>
@@ -3482,6 +3491,28 @@ sub _ss {
             next if grep { /\s\Q$a\E\s/ } @l;
             push @l, sprintf( '%-6s %-7s %-6s %-6s %-25s %-25s %s', 'tcp', 'LISTEN', 0, $comm eq 'nginx' ? 511 : 4096, $a,
                 $a =~ /\A\[/ ? '[::]:*' : '0.0.0.0:*', qq{users:(("$comm",pid=$pid,fd=} . $fd++ . '))' );
+        }
+    }
+    # Anwendungen unter http:, solange ihr Dienst laeuft (Linux::Http::app_serve), mit dessen Programm
+    my $apps = ref $dev->{http} eq 'HASH' ? $dev->{http} : {};
+    for my $k ( sort keys %$apps ) {
+        my ( $ip, $p ) = $k =~ /\A(?:(.*):)?(\d+)\z/ or next;
+        my $sv = ref $apps->{$k} eq 'HASH' ? $apps->{$k}{service} : undef;
+        my $s = defined $sv ? $svc->{$sv} : undef;
+        next if defined $sv && !( ref $s eq 'HASH' && $s->{active} );
+        my $a = ( !defined $ip || $ip eq '' || $ip eq '*' ? '0.0.0.0' : $ip ) . ":$p";
+        next if grep { /\s\Q$a\E\s/ } @l;
+        my $users = $s ? qq{users:(("} . substr( ( split ' ', $s->{exec} // $sv )[0] =~ s{.*/}{}r, 0, 15 ) . '",pid=' . _main_pid( $dev, $sv ) . ',fd=3))' : '';
+        push @l, sprintf( '%-6s %-7s %-6s %-6s %-25s %-25s %s', 'tcp', 'LISTEN', 0, 4096, $a, $a =~ /\A\[/ ? '[::]:*' : '0.0.0.0:*', $users ) =~ s/\s+\z//r;
+    }
+    # aktive Socket-Units: systemd selbst lauscht auf den TCP-Adressen ihrer ListenStream=
+    my $sfd = 40;
+    for my $n ( sort grep {/\.socket\z/} keys %$svc ) {
+        next unless ref $svc->{$n} eq 'HASH' && $svc->{$n}{active};
+        for my $a ( @{ _socket_listen( $dev, $n, $svc->{$n} ) || [] } ) {
+            next if grep { /\s\Q$a\E\s/ } @l;
+            push @l, sprintf( '%-6s %-7s %-6s %-6s %-25s %-25s %s', 'tcp', 'LISTEN', 0, 4096, $a, $a =~ /\A\*/ ? '*:*' : $a =~ /\A\[/ ? '[::]:*' : '0.0.0.0:*',
+                'users:(("systemd",pid=1,fd=' . $sfd++ . '))' );
         }
     }
     my $ssh = ( $dev->{services} || {} )->{ssh};
@@ -7357,22 +7388,51 @@ sub _lastlog {
 }
 
 # --- TCP zwischen Geraeten -------------------------------------------------------------
-# Wo laufende Dienste ohne listen im Zustand lauschen (Debian-Vorgaben nach exec bzw. Name);
-# Dienste, die nie lauschen. Ein anderer laufender Dienst macht die Ports des Geraets
-# unbekannt (dann ist eine geschlossene Antwort nicht sicher: Luecke).
+# Wo laufende Dienste ohne listen im Zustand lauschen (Debian-Vorgaben nach exec bzw. Name;
+# ein Port lauscht auf allen Adressen, "adresse:port" nur dort); Dienste, die nie lauschen.
+# Ein anderer laufender Dienst macht die Ports des Geraets unbekannt (dann ist eine
+# geschlossene Antwort nicht sicher: Luecke).
 our %SVC_PORT = ( sshd => [22], postgres => [5432], 'redis-server' => [6379], mariadbd => [3306], mysqld => [3306],
     prometheus => [9090], alertmanager => [9093], 'prometheus-node-exporter' => [9100], node_exporter => [9100],
-    named => [53], dnsmasq => [53], 'systemd-resolved' => [], unbound => [53], postfix => [25], master => [25],
+    named => [53], dnsmasq => [53], 'systemd-resolved' => [ '127.0.0.53:53', '127.0.0.54:53' ], unbound => [53], postfix => [25], master => [25],
     dovecot => [ 143, 993 ], 'grafana-server' => [3000], apache2 => [80], gunicorn => [8000] );
 our %NO_LISTEN = map { $_ => 1 } qw( cron rsyslogd rsyslog systemd-journald nftables chronyd chrony unattended-upgrades
     systemd-timesyncd systemd-networkd networking auditd logrotate e2scrub_all fstrim apt-daily wg-quick smartd mdmonitor
     dbus dbus-daemon dbus-broker systemd-logind systemd-udevd polkit polkitd atd irqbalance fail2ban fail2ban-server
     qemu-guest-agent getty agetty serial-getty acpid haveged ufw apparmor lvm2-monitor multipathd systemd-tmpfiles-clean
     man-db apt-daily-upgrade sysstat );
+# Debians Socket-Units, deren ListenStream= (oder ListenNetlink=, ListenFIFO=, …) kein TCP ist
+our %UNIX_SOCKET = map { $_ => 1 } qw( dbus docker systemd-journald systemd-journald-dev-log systemd-journald-audit
+    systemd-udevd-control systemd-udevd-kernel systemd-initctl systemd-networkd systemd-rfkill systemd-coredump syslog
+    uuidd dm-event lvm2-lvmpolld podman avahi-daemon );
 
-# Lauscher eines Geraets auf PORT: ( [ adresse, … ], vollstaendig? ). Eine Anwendung unter
-# http: lauscht, solange ihr Dienst laeuft; ein Dienst, den ein http:-Eintrag nennt, hat
-# damit seine Ports (Linux::Http::app_serve antwortet von dort).
+# TCP-Lauscher einer Socket-Unit ( [ "adresse:port", … ], "*:PORT" fuer einen blossen Port )
+# aus den ListenStream= ihres geladenen Texts (eine leere Zuweisung leert die Liste, Pfade und
+# @abstrakte sind Unix-Sockets); undef, wenn sie nicht sicher sind (keine Unit-Datei ausser
+# Debians Unix-Socket-Units, vsock:, Schnittstellen, Namen)
+sub _socket_listen {
+    my ( $dev, $n, $svc ) = @_;
+    my $t = _unit_loaded_text( $dev, $n, $svc );
+    return $UNIX_SOCKET{ $n =~ s/\.socket\z//r } ? [] : undef unless defined $t;
+    my ( $sec, @a ) = ('');
+    for my $l ( split /\n/, $t ) {
+        if ( $l =~ m{\A# /\S+\.conf\z} ) { $sec = ''; next }    # Kopf eines Drop-ins
+        if ( $l =~ /\A\s*\[(\w+)\]/ ) { $sec = $1; next }
+        next unless $sec eq 'Socket';
+        my ($v) = $l =~ /\A\s*ListenStream\s*=\s*(.*?)\s*\z/ or next;
+        if    ( $v eq '' )                                      { @a = () }
+        elsif ( $v =~ m{\A[/@]} )                               { }
+        elsif ( $v =~ /\A\d+\z/ )                                { push @a, "*:$v" }
+        elsif ( $v =~ /\A(?:[\d.]+|\[[0-9a-f:]*\]):\d+\z/i )     { push @a, $v }
+        else                                                    { return undef }
+    }
+    return \@a;
+}
+
+# Lauscher eines Geraets auf PORT: ( [ adresse, … ], vollstaendig? ). Was ss zeigt (darunter
+# Anwendungen unter http:, solange ihr Dienst laeuft, und aktive Socket-Units), dann die
+# Vorgaben der laufenden Dienste; ein Dienst, den ein http:-Eintrag nennt, hat damit seine
+# Ports (Linux::Http::app_serve antwortet von dort).
 sub _listeners {
     my ( $dev, $port ) = @_;
     my @addr;
@@ -7383,18 +7443,12 @@ sub _listeners {
     my $complete = 1;
     my $s = $dev->{services} || {};
     my $apps = ref $dev->{http} eq 'HASH' ? $dev->{http} : {};
-    my %by_http;
-    for my $k ( sort keys %$apps ) {
-        my $sv = ref $apps->{$k} eq 'HASH' ? $apps->{$k}{service} : undef;
-        $by_http{$sv} = 1 if defined $sv;
-        next if defined $sv && !( ref $s->{$sv} eq 'HASH' && $s->{$sv}{active} );
-        my ( $ip, $p ) = $k =~ /\A(?:(.*):)?(\d+)\z/ or next;
-        next unless $p == $port;
-        push @addr, !defined $ip || $ip eq '' || $ip eq '*' ? '0.0.0.0' : $ip;
-    }
+    my %by_http = map { $_ => 1 } grep {defined} map { ref $_ eq 'HASH' ? $_->{service} : undef } values %$apps;
     for my $n ( sort keys %$s ) {
         my $v = $s->{$n};
-        next unless ref $v eq 'HASH' && $v->{active} && $n !~ /\.(?:timer|socket|target|mount|path)\z/;
+        next unless ref $v eq 'HASH' && $v->{active};
+        if ( $n =~ /\.socket\z/ ) { $complete = 0 unless _socket_listen( $dev, $n, $v ); next }    # sonst in _ss
+        next if $n =~ /\.(?:timer|target|mount|path)\z/;
         next if $v->{listen} || ( $v->{exec} // $n ) eq 'nginx' || $n eq 'ssh' || $by_http{$n};
         my $prog = ( split ' ', $v->{exec} // '' )[0] // '';
         $prog =~ s{.*/}{};
@@ -7404,7 +7458,7 @@ sub _listeners {
         next if $n eq ( ( $dev->{mariadb} || {} )->{service} // 'mariadb' ) && $dev->{mariadb};
         my $ports = $SVC_PORT{ ( split ' ', $v->{exec} // '' )[0] // '' } // $SVC_PORT{$prog} // $SVC_PORT{$n};
         if ( !$ports ) { $complete = 0; next }
-        push @addr, '0.0.0.0' if grep { $_ == $port } @$ports;
+        push @addr, map { /\A(.+):\Q$port\E\z/ ? $1 : /\A\d+\z/ && $_ == $port ? '0.0.0.0' : () } @$ports;
     }
     return ( \@addr, $complete );
 }
@@ -7528,7 +7582,7 @@ sub _tcp_probe {
     if ( $host =~ /\A(?:localhost|127\.\d+\.\d+\.\d+)\z/ || grep { $_ eq $host } @own, $dev->{hostname} // (), ( $CTX || {} )->{host} // () ) {
         my ( $addr, $complete ) = _listeners( $dev, $port );
         my $ip = _ip2n($host) ? $host : '127.0.0.1';
-        return 'open' if grep { $_ =~ /\A(?:0\.0\.0\.0|\*|\[::\])\z/ || $_ eq $ip || ( $ip =~ /\A127\./ && $_ =~ /\A127\./ ) } @$addr;
+        return 'open' if grep { $_ =~ /\A(?:0\.0\.0\.0|\*|\[::\])\z/ || $_ eq $ip || ( $ip =~ /\A127\./ && $_ eq '127.0.0.1' ) } @$addr;
         return $complete ? 'refused' : undef;
     }
     my $find = sub {
@@ -7689,7 +7743,7 @@ sub _wget_connect {
     }
     my @l = ( "Resolving $h ($h)... " . join( ', ', @ips ) );
     if ( $ips[0] eq '::1' && @ips > 1 ) {
-        my $v6 = ( _ss( $dev, [] ) )[0] =~ /\s\[::1?\]:\Q$port\E\s/;
+        my $v6 = ( _ss( $dev, [] ) )[0] =~ /\s(?:\[::1?\]|\*):\Q$port\E\s/;
         return ( @l, "Connecting to $h ($h)|::1|:$port... $result" ) if $v6;
         push @l, "Connecting to $h ($h)|::1|:$port... failed: Connection refused.";
         shift @ips;
@@ -7765,12 +7819,7 @@ sub _wget_http {
         if ( $o->{spider} ) { push @err, 'Remote file exists.' unless $q; return ( join( "\n", @err ), 1 ) }
         ( my $body = $res->{body} // '' ) =~ s/\n\z//;
         if ( defined $file && $file eq '-' ) { return ( join( "\n", @err, length $body ? $body : () ), 1 ) }
-        if ( !defined $file ) {    # Name aus dem Pfad; gibt es ihn, haengt wget .1, .2, … an
-            my $n = ( $u->{path} =~ m{\A[^?]*/([^/?]+)} )[0] // 'index.html';
-            my $i = 0;
-            $i++ while _file_entry( $dev, _absp( $i ? "$n.$i" : $n ) );
-            $file = $i ? "$n.$i" : $n;
-        }
+        $file //= _wget_free( $dev, ( $u->{path} =~ m{\A[^?]*/([^/?]+)} )[0] // 'index.html' );    # Name aus dem Pfad
         if ( $file ne '/dev/null' ) {
             my ( $e, $wok ) = _write_path( $dev, $file, $res->{body} // '', 0, $ctx );
             return ( $e, 0 ) unless $wok;
@@ -7821,8 +7870,10 @@ sub _wget_tls {
 
 # wget: zuerst wie curl ueber Linux::Http (Anwendungen unter http:, Container, das
 # nginx-Modell; _wget_http), sonst gegen die eigene Maschine Prometheus/Alertmanager
-# (Sim::Monitoring) und auf dem Port von nginx dessen statische Dateien (_nginx_http):
-# -O -|DATEI, -q, -S, --spider, --header='Host: …'; anderes ist eine Luecke
+# (Sim::Monitoring) und auf dem Port von nginx dessen statische Dateien (_nginx_http), beide
+# mit derselben Ausgabe wie GNU Wget: -O -|DATEI, -q, -S, --spider, --header='Host: …' (-S und
+# --spider bei Prometheus/Alertmanager: Luecke); ein anderes Geraet: das Scheitern der
+# Verbindung bzw. der Namensaufloesung; anderes ist eine Luecke
 sub _wget {
     my ( $dev, $av, $ctx ) = @_;
     my ( $url, $out, $post, $quiet, $show, $spider, $vhost, $nocheck, $cafile, $tmo, $odd, @hdr );
@@ -7863,24 +7914,43 @@ sub _wget {
     }
     my ( $h80, $port80, $path80 ) = ( $url // '' ) =~ m{\A(?:http://)?([^/:]+)(?::(\d+))?(/.*)?\z};
     my $self80 = defined $h80 && ( $h80 =~ /\A(?:localhost|127\.0\.0\.1)\z/ || grep { $_ eq $h80 } _own_addrs($dev), $dev->{hostname} // (), $ctx->{host} // () );
-    if ( $self80 && !$post && ( $port80 // 80 ) !~ /\A(?:9090|9093)\z/ ) {
-        my ( $body, $st, $type ) = _nginx_http( $dev, $port80 // 80, $vhost // $h80, $path80 // '/' );
-        # nginx lauscht dort nicht: abgelehnt nur, wenn sonst sicher niemand lauscht
-        my $pn = $port80 // 80;
-        if ( defined $st && !$st ) { my $p = _tcp_probe( $dev, $h80, $pn ); undef $st unless defined $p && $p eq 'refused' }
-        if ( !defined $st ) { push @GAPS, join( ' ', 'wget', @$av ); return ( '', 0 ) }
-        my $stamp = POSIX::strftime( '%Y-%m-%d %H:%M:%S', _local_tm( _dev_now($dev) ) );
-        my $hp = $h80 . ( defined $port80 ? ":$port80" : '' );
+    my $gap = sub { push @GAPS, join( ' ', 'wget', @$av ); return ( '', 0 ) };
+    my $stamp = POSIX::strftime( '%Y-%m-%d %H:%M:%S', _local_tm( _dev_now($dev) ) );
+    my $pn = $port80 // 80;
+    my $head = defined $h80 ? "--$stamp--  http://$h80" . ( $pn == 80 ? '' : ":$pn" ) . ( $path80 // '/' ) : undef;    # wie wget die URL schreibt
+    my $empty = sub {    # -O DATEI legt wget vor der Verbindung an: bei jedem Scheitern leer
+        return 1 unless defined $out && $out ne '-' && $out ne '/dev/null';
+        my ( $e, $ok ) = _write_path( $dev, $out, '', 0, $ctx );
+        return $ok;
+    };
+    # die eigene Maschine: Prometheus/Alertmanager (Sim::Monitoring) bzw. die statischen Dateien von nginx
+    my $mon = $self80 && $pn =~ /\A(?:9090|9093)\z/;
+    if ( $self80 && ( $mon || !$post ) ) {
+        my ( $body, $st, $type );
+        if ($mon) {
+            return $gap->() if $show || $spider;    # Kopfzeilen von Prometheus: nicht nachgebildet
+            _part('Monitoring');
+            ( $body, $st ) = Langertha::Holmgang::Sim::Linux::Monitoring::http( $dev, $post ? 'POST' : 'GET', $pn, $path80 // '/',
+                sub { my ( $o, $k ) = __PACKAGE__->_run_inner( $dev, $_[0], $ctx ); return ( $o, $k ) },
+                sub { _tcp_probe( $dev, @_ ) } );
+        }
+        else {
+            ( $body, $st, $type ) = _nginx_http( $dev, $pn, $vhost // $h80, $path80 // '/' );
+            # nginx lauscht dort nicht: abgelehnt nur, wenn sonst sicher niemand lauscht
+            if ( defined $st && !$st ) { my $p = _tcp_probe( $dev, $h80, $pn ); undef $st unless defined $p && $p eq 'refused' }
+        }
+        return $gap->() unless defined $st;
         my @err;
-        push @err, "--$stamp--  http://$hp" . ( $path80 // '/' ), _wget_connect( $dev, $h80, $pn, $st ? 'connected.' : 'failed: Connection refused.' ) unless $quiet;
-        if ( !$st ) { $SH->{code} = 4 if $SH; return ( join( "\n", @err ), 0 ) }
-        my %reason = ( 200 => 'OK', 403 => 'Forbidden', 404 => 'Not Found' );
-        push @err, "HTTP request sent, awaiting response... " . ( $show ? '' : "$st $reason{$st}" ) unless $quiet;
-        push @err, "  HTTP/1.1 $st $reason{$st}", '  Server: nginx/1.22.1', "  Content-Type: $type", '  Content-Length: ' . length($body), '  Connection: keep-alive' if $show;
-        if ( $st != 200 ) { push @err, "$stamp ERROR $st: $reason{$st}." unless $quiet; $SH->{code} = 8 if $SH; return ( join( "\n", @err ), 0 ) }
+        push @err, $head, _wget_connect( $dev, $h80, $pn, $st ? 'connected.' : 'failed: Connection refused.' ) unless $quiet;
+        if ( !$st ) { $empty->() or return $gap->(); $SH->{code} = 4 if $SH; return ( join( "\n", @err ), 0 ) }
+        my %reason = ( 200 => 'OK', 400 => 'Bad Request', 403 => 'Forbidden', 404 => 'Not Found', 405 => 'Method Not Allowed', 500 => 'Internal Server Error' );
+        my $why = $reason{$st} // '';
+        push @err, "HTTP request sent, awaiting response... " . ( $show ? '' : "$st $why" ) unless $quiet;
+        push @err, "  HTTP/1.1 $st $why", '  Server: nginx/1.22.1', "  Content-Type: $type", '  Content-Length: ' . length($body), '  Connection: keep-alive' if $show;
+        if ( $st != 200 ) { $empty->() or return $gap->(); push @err, "$stamp ERROR $st: $why." unless $quiet; $SH->{code} = 8 if $SH; return ( join( "\n", @err ), 0 ) }
         if ($spider) { push @err, 'Remote file exists.' unless $quiet; return ( join( "\n", @err ), 1 ) }
-        my $file = $out // ( ( ( $path80 // '/' ) =~ m{([^/]+)\z} )[0] // 'index.html' );
-        return ( join( "\n", @err, $body =~ s/\n\z//r ), 1 ) if $file eq '-';
+        my $file = $out // _wget_free( $dev, ( ( $path80 // '/' ) =~ m{([^/]+)\z} )[0] // 'index.html' );
+        return ( join( "\n", @err, length $body ? $body =~ s/\n\z//r : () ), 1 ) if $file eq '-';
         if ( $file ne '/dev/null' ) {
             my ( $e, $wok ) = _write_path( $dev, $file, $body, 0, $ctx );
             return ( $e, 0 ) unless $wok;
@@ -7890,29 +7960,25 @@ sub _wget {
     }
     # ein anderes Geraet: nur das Scheitern der Verbindung ist nachgebildet
     if ( defined $h80 && !$self80 ) {
-        my $pn = $port80 // ( ( $url // '' ) =~ m{\Ahttps://} ? 443 : 80 );
         my $st = _tcp_probe( $dev, $h80, $pn );
         if ( defined $st && $st ne 'open' ) {
-            my $stamp = POSIX::strftime( '%Y-%m-%d %H:%M:%S', _local_tm( _dev_now($dev) ) );
             my $why = { refused => 'Connection refused', timeout => 'Connection timed out', unreach => 'Network is unreachable', nohost => 'No route to host' }->{$st};
+            $empty->() or return $gap->();
             $SH->{code} = 4 if $SH;
             return ( '', 0 ) if $quiet || $st eq 'timeout' && $IN_TIMEOUT;
-            return ( "wget: unable to resolve host address '$h80'", 0 ) if $st eq 'noname';
-            return ( join( "\n", "--$stamp--  $url", _wget_connect( $dev, $h80, $pn, "failed: $why." ) ), 0 );
+            return ( join( "\n", $head, "Resolving $h80 ($h80)... failed: Name or service not known.", "wget: unable to resolve host address '$h80'" ), 0 ) if $st eq 'noname';
+            return ( join( "\n", $head, _wget_connect( $dev, $h80, $pn, "failed: $why." ) ), 0 );
         }
     }
-    my ( $host, $port, $path ) = ( $url // '' ) =~ m{\A(?:http://)?([^/:]+):(\d+)(/.*)?\z};
-    my $local = defined $host && ( $host =~ /\A(?:localhost|127\.0\.0\.1)\z/ || grep { $_ eq $host } _own_addrs($dev) );
-    if ( !$local || ( $out // '' ) ne '-' ) { push @GAPS, join( ' ', 'wget', @$av ); return ( '', 0 ) }
-    _part('Monitoring');
-    my ( $body, $st ) = Langertha::Holmgang::Sim::Linux::Monitoring::http( $dev, $post ? 'POST' : 'GET', $port, $path // '/',
-        sub { my ( $o, $k ) = __PACKAGE__->_run_inner( $dev, $_[0], $ctx ); return ( $o, $k ) },
-        sub { _tcp_probe( $dev, @_ ) } );
-    if ( !defined $st ) { push @GAPS, join( ' ', 'wget', @$av ); return ( '', 0 ) }
-    return ( "failed: Connection refused.", 0 ) if !$st;
-    return ( $body, 1 ) if $st == 200;
-    my %reason = ( 400 => 'Bad Request', 403 => 'Forbidden', 405 => 'Method Not Allowed', 500 => 'Internal Server Error' );
-    return ( "ERROR $st: " . ( $reason{$st} // 'Error' ) . '.', 0 );
+    return $gap->();
+}
+
+# Dateiname, unter dem wget ohne -O speichert: NAME, gibt es ihn, NAME.1, NAME.2, …
+sub _wget_free {
+    my ( $dev, $n ) = @_;
+    my $i = 0;
+    $i++ while _file_entry( $dev, _absp( $i ? "$n.$i" : $n ) );
+    return $i ? "$n.$i" : $n;
 }
 
 # nginx -t|-T (Klammern und Semikolons je Datei pruefen: nginx.conf, conf.d/*.conf, sites-enabled/*),

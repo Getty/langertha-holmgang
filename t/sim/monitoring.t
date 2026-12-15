@@ -157,7 +157,7 @@ my $P = sub { $state->{mon}{services}{prometheus} };
     is( $r->{data}{groups}[0]{rules}[0]{duration}, 300, '... mit Dauer in Sekunden' );
     my $c = JSON::MaybeXS::decode_json( sh('wget -qO - http://localhost:9090/api/v1/status/config') );
     like( $c->{data}{yaml}, qr/job_name: node/, 'status/config' );
-    is( ( sh('wget -qO- --post-data= http://localhost:9090/-/reload') )[0], 'ERROR 403: Forbidden.', 'reload ohne lifecycle: 403' );
+    like( ( sh('wget -O- --post-data= http://localhost:9090/-/reload') )[0], qr/ ERROR 403: Forbidden\.\z/, 'reload ohne lifecycle: 403' );
     sh(q{sed -i 's/ARGS=""/ARGS="--web.enable-lifecycle"/' /etc/default/prometheus});
     sh('systemctl restart prometheus');
     sh(q{sed -i 's/< 0.2/< 0.1/' /etc/prometheus/rules/platte.yml});
@@ -175,7 +175,7 @@ my $P = sub { $state->{mon}{services}{prometheus} };
     is( $f->{data}{'storage.tsdb.retention.time'}, '15d', '... nach Neustart' );
     is_deeply( JSON::MaybeXS::decode_json( sh('wget -qO- http://localhost:9090/api/v1/alerts') ), { status => 'success', data => { alerts => [] } }, 'alerts: keine feuernde Regel' );
     sh('systemctl stop prometheus');
-    like( ( sh('wget -qO- http://localhost:9090/-/healthy') )[0], qr/Connection refused/, 'gestoppt: abgelehnt' );
+    like( ( sh('wget -O- http://localhost:9090/-/healthy') )[0], qr/Connection refused/, 'gestoppt: abgelehnt' );
     like( ( sh('wget -qO- http://10.9.9.9:9090/-/healthy') )[2], qr/wget/, 'fremde Maschine: Luecke' );
 }
 
