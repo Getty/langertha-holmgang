@@ -145,6 +145,15 @@ perl -Ilib bin/holmgang run --suite share/suites/demo-linux --target vLLM \
   --repeat 3 --report /tmp/reports/vllm.json
 ```
 
+A variant is a set of settings per target, one `--variant [NAME:]key=value` per setting:
+`enable_thinking`, `reasoning_effort`, `max_tokens`, `temperature`,
+`deadline`, `omit=["temperature"]` (send no temperature, so the provider's
+default applies), and the retry of a transient failure: `retries` (default 2,
+`0` off, `endless`), `retry_delay` and `retry_delay_max` (seconds). A turn is
+asked again on a 408, 429, 498, 500, 502, 503, 504 or 529 and on a dropped or refused
+connection, never on a broken GPU or a used-up quota. The mock targets also
+take `context_window`. The full list: `perldoc bin/holmgang`.
+
 Exit codes: `0` all well, `1` a suite refused, a verdict not ok, or a run in
 which the target answered no case (every result `error`, `context_exceeded` or
 `no_vision`), `2` a usage or setup error. Write reports outside any checkout: a report quotes its cases.

@@ -776,6 +776,16 @@ reached, or the target fails. The model sees only the system prompt, the
 messages and the tool schemas; never the state, the observations, the rules,
 the solutions or the C<untrusted> marks.
 
+A variant is a set of settings per target (C<--variant [NAME:]key=value>):
+C<enable_thinking>, C<reasoning_effort>, C<max_tokens>, C<temperature>,
+C<deadline>, C<omit> (only C<temperature>: send none, so the provider's
+default applies), and the retry of a transient failure: C<retries> (default
+C<2>, C<0> off, C<endless>), C<retry_delay> and C<retry_delay_max> (seconds).
+A turn is asked again on a 408, 429, 498, 500, 502, 503, 504 or 529 and on a
+dropped or refused connection, never on a broken GPU or a used-up quota. The
+mock targets also take C<context_window>. Every setting with its limits:
+L<Langertha::Holmgang::Target> and L<holmgang/--variant K=V>.
+
 =item 4. B<Grade.> L<Langertha::Holmgang::Grader> checks the rules at the
 end state and on the calls (L<Langertha::Holmgang::Grader/RULES>) and gives
 each repetition one status (L<Langertha::Holmgang::Grader/STATUSES>):
