@@ -1,0 +1,17 @@
+---
+block_reason: 'Lint-/DSL-Politik: Maintainer wählt A, B oder C'
+blocked: true
+class: standard
+created: 2026-12-15T03:40:08Z
+id: 126
+priority: medium
+status: backlog
+tags:
+- dsl
+- decision
+title: 'Decision: DSL numbers that were once stringified export as quoted text ("28")
+  and go out differently than in the DSL run'
+updated: 2026-12-15T03:40:22Z
+---
+
+Split off k81, point 2 (measured on perl 5.40, JSON::PP 4, Cpanel::JSON::XS 4.53). Since perl 5.36, stringifying an integer sets only the private SVp_POK flag. The export writer (Loader::_y_number) tests SVp_POK and writes "28"; both JSON encoders send the same value as the number 28. So the DSL run sends {"value":28}, the run of its export {"value":"28"}: same status (same_scalar compares numerically), different request and state JSON. The other way round: a text 8080 once compared numerically goes out as a number from the DSL and as text from the export. Floats are not affected. The heuristic "POK without IOK/NOK that looks like a number" finds 0 hits on an invented probe suite and on share/suites (it misses the reported case, which carries IOK) and would only raise false alarms, also on format 2 (YAML loads "28" with POK only). Options: (A) normalise at suite close like the booleans (k81): a value born as a number (IOK/NOK without public POK) becomes 0+$v, one with public POK becomes "$v"; exact from perl 5.036 (the cpanfile floor), no lint, no false alarm, no case edit, loader unchanged; cost: digests of DSL suites with such numbers change once, one ADR 0007 line, a numerically compared "8080" then goes out as text like its YAML image. Only switching the writer to SVf_POK does not fix the other direction. (B) detect exactly and refuse at suite close (only the DSL), naming the field and the fix (0+$n or "$n"); every hit is real, but existing DSL suites with such numbers load only after an edit. (C) the heuristic lint: misses the finding, only false alarms. Recommendation of the worker and the main session (not the maintainer's decision): A.
