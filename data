@@ -1,0 +1,26 @@
+---
+claimed_at: 2026-12-15T03:08:03Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T03:08:03Z
+created: 2026-12-09T17:29:02Z
+id: 108
+priority: medium
+started: 2026-12-15T02:05:02Z
+status: done
+tags:
+- simulator
+title: 'awk filter: next, exit, gsub/sub/split/index/match/sprintf, ?:, C-style for,
+  while, range patterns, getline, print > file'
+updated: 2026-12-15T03:08:03Z
+---
+
+The awk filter covers simple programs; the constructs common in config parsing are a gap. Missing are next, exit, sub/gsub, split, index, match, sprintf, ?:, for (i=1;i<=NF;i++), while, range patterns (/a/,/b/ and /a/,0), getline var < file, cmd | getline, print > file, RS="" (paragraph mode) and NR==FNR across two files. A typical use is an INI section reader: /^\[/{sec=$0; gsub(/[][ ]/,"",sec); next} sec=="x"{...}. Without the sandbox all of these end as a gap; with the sandbox some still do (redirection and getline are refused). Code: Shell/Filter.pm (POD lists the unsupported parts). Test idea: the INI reader above on a small file prints only the keys of one section; {print; exit} prints one line; gsub returns the number of replacements; /^\[b\]/,0 prints from the match to EOF.
+
+2026-12-15 02:16 Red first: t/sim/awk_constructs.t, 55 subtests (card's four ideas + ranges, next/exit, sub/gsub/split/index/match/sprintf, ?:, loops, RS="", NR==FNR, getline from input, gap cases), 44 red on main. Reference: mawk 1.3.4 in debian:stable-slim (the simulated Debian's awk). Decisions: print >/>>/|, getline < file and cmd | getline stay gaps (filter sees only its input text); where gawk and mawk differ (RS="" with FS other than blank/newline on multi-line records, FILENAME on stdin) it is a gap; exit status other than 0/1 is a gap (filter contract carries only ok/fail). Plan: rewrite of the _awk interpreter around shared record state; Linux passes the input files so FNR/FILENAME work.
+
+2026-12-15 02:35 Green in worktree k108-awk (uncommitted): Shell/Filter.pm awk interpreter rewritten around shared record state; filter_output takes an optional third arg { files => [[name, text], ...] } that Sim::Linux passes for filters with file operands (awk reads them one by one: FNR, FILENAME, NR==FNR); Linux also keeps the name as typed after cd for those operands. t/sim/awk_constructs.t 59 subtests: 48 red against main, 59 green. t/sim/ + t/world.t + t/unknown_filter.t: 64 files, 2109 tests pass. Four old gap claims replaced by mawk output (linux_haertung gsub/while/sprintf, linux_messung ?:). Cross-checked 70 probe programs against mawk 1.3.4: identical except for-in order (simulator keeps sorted keys, as before) and a variable assigned a numeric-looking string constant (x="0"; if (x)) which reads as number here. Still a gap: print >/>>/|, getline < file, cmd | getline, -f progfile, system/close/rand/user functions, ENVIRON/ARGV, a[i,j], exit status other than 0/1, RS other than newline or "", loops past 200000 rounds, printf short of args, %c of empty or >255; gawk/mawk differences: FILENAME on stdin, RS="" with non-blank FS on multi-line records.
+
+2026-12-15 02:44 Commit 4614584 (rebased auf c1c6a27); Vollsuite grün: Files=122, Tests=4189, PASS; übersprungen nur die drei Env-Dateien. Wartet auf ff-Merge. Restpunkte (mawk-Abweichungen, Gaps) auf k93 notiert.
+
+2026-12-15 03:07 Commit 4614584 auf main (ff); Vollsuite grün 122/4189; Restpunkte auf k93
