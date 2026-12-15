@@ -1,0 +1,40 @@
+---
+class: standard
+completed: 2026-12-15T08:21:03Z
+created: 2026-12-09T17:28:36Z
+id: 105
+priority: medium
+started: 2026-12-15T06:54:06Z
+status: done
+tags:
+- simulator
+title: 'RouterOS simulator: print stats/as-value, /routing ospf, /ip firewall connection
+  and other read-only menus'
+updated: 2026-12-15T08:21:03Z
+---
+
+Lines with print ... stats, stats-detail, as-value, without-paging or interval are gaps by pattern, and so are whole menus: /routing ospf (instance, area, interface-template, neighbor), /ip firewall connection, /ip service, /ip settings, /system routerboard, /tool fetch, /tool torch, /log print, /interface ... monitor. On a real device, print stats in the firewall menus shows the rules with byte and packet counters, /interface print stats the rx/tx counters per interface, /ip dhcp-server lease print stats the lease counters, and /ip firewall connection print the tracked connections with protocol, addresses and timeout. as-value returns entries as key=value arrays for scripts. For menus without counters, check on a real device whether the argument is rejected and answer the same way. Code: Sim/RouterOS.pm $GAP_RE. Test idea: firewall rules with a counters field in the state; print stats prints them in column form; print as-value gives .id=*1;chain=...; /routing ospf neighbor print lists neighbors from a small ospf state including their state (Full, ExStart).
+
+2026-12-15 01:05 Aus k106: get und edit als eigene Befehle (außerhalb von :put [ ]) antworten weiter 'bad command name get/edit' statt eines Gaps oder der echten Ausgabe; :put und die übrige Skriptsprache sind seit k106 ausgewertet bzw. Gap.
+
+2026-12-15 07:04 Start (holmgang-sim-worker), Worktree k105-routeros vom lokalen main 7da31b4. Belege aus der offiziellen Doku (help.mikrotik.com leitet auf manual.mikrotik.com um): print stats in filter/nat/mangle/raw (Spalten CHAIN, ACTION, BYTES, PACKETS, Tausender mit Leerzeichen), /interface print stats, /routing ospf neighbor print (Detailform, state="Full", Umbruch bei 79 Zeichen), :put [print as-value] (.id=*hex;k=v, Schluessel alphabetisch, ohne Flags), get gibt ohne :put nichts aus, edit ist der Editor. Kein Einmal-Container: kein RouterOS-Image vorhanden.
+
+2026-12-15 07:10 Rote Tests geschrieben: t/sim/routeros_stats.t, routeros_ospf.t, routeros_gaps.t, neue Subtests in routeros_script.t (as-value, get/edit). Nebenbei gefunden: $GAP_RE kennt nur Leerzeichen zwischen den Menuewoertern, /ip/service/print, /ip/firewall/connection/print, /system/routerboard/print und /tool/fetch antworten deshalb 'bad command name' statt mit einer Luecke; wird im selben Zug behoben (Test in routeros_gaps.t).
+
+2026-12-15 07:13 Umgesetzt in Sim/RouterOS.pm: Zaehler als nur lesbare Eigenschaften (bytes/packets, rx-byte … tx-error), print stats als v7-Tabelle (filter/nat/mangle/raw, /interface), :put [print as-value], get (ohne Ausgabe) und edit (Luecke) als Befehle, /routing ospf neighbor print; $GAP_RE kennt / als Trenner; Zeilen mit nicht nachgebildetem print … stats bleiben ganze Luecken (k118 unveraendert). POD nachgezogen. RouterOS-Tests gruen, t/sim laeuft.
+
+2026-12-15 07:18 reset-counters N und reset-counters-all (Firewall) setzen jetzt die Zaehler im Zustand auf 0, sonst zeigte print stats nach einem Reset die alten Werte; ohne Zaehler im Zustand und ohne Nummer wie bisher keine Aenderung. Test in routeros_stats.t (vorher rot). Lange Zeilen umgebrochen; t/sim laeuft erneut.
+
+2026-12-15 07:19 Drift (nicht im Umfang): /interface reset-counters antwortet 'bad command name reset-counters', obwohl RouterOS den Befehl hat; nach der Drei-Antworten-Regel waere es nachgebildet (Zaehler auf 0) oder eine Luecke. Unveraendert gelassen.
+
+2026-12-15 07:21 fertig zur Pruefung: Worktree .claude/worktrees/k105-routeros, Branch k105-routeros, nicht committet. Geaendert: lib/Langertha/Holmgang/Sim/RouterOS.pm (+POD), t/sim/routeros_script.t (nur neue Subtests); neu (noch untracked, git add noetig): t/sim/routeros_stats.t, routeros_ospf.t, routeros_gaps.t. Keine bestehende Testbehauptung geaendert. prove -lr t/sim/: Files=77, Tests=2733, PASS. Belegt aus manual.mikrotik.com: print stats (firewall, /interface), ospf neighbor print, :put [print as-value], get ohne Ausgabe, edit = Editor. Abgeleitet/unbelegt: Schrumpfregel der /interface-Spalten, Flag-Spalten-Ausrichtung, Nummern mit where, as-value-Schluesselwahl und .id aus der Position, D bei ospf-Nachbarn; Fehlermeldungen von get bleiben Luecke; firewall connection, ip service, system routerboard, tool fetch/torch, monitor und lease print stats (k118) bleiben benannte Luecken.
+
+2026-12-15 07:34 Review des Worker-Stands (unkommittiert, Worktree k105-routeros): RouterOS.pm + Tests; keine geänderten Testbehauptungen; kein Aufruf nach außen. Lint der lokal vorhandenen externen Suiten unverändert (43 ok). Nächster Schritt: Commit über den Release-Manager auf der Kette k132/k93-T2, danach Vollsuite.
+
+2026-12-15 07:43 Committed as 146c48e on branch k105-routeros, rebased onto k93-clock (ecc3869); chain: 7da31b4 <- b250347 (k132) <- ecc3869 (k93) <- 146c48e (k105). Not on main yet.
+
+2026-12-15 08:17 Vollsuite auf dem Kettenkopf f7447f9 (k132, k93 T2, k105, k133, k134) grün: Files=145, Tests=4861, PASS; übersprungen nur die drei Umgebungs-Tests. Wartet auf ff-merge von main.
+
+2026-12-15 08:20 Landed on main as 146c48e.
+
+Landed on main as 146c48e
