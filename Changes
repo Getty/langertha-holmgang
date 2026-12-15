@@ -82,6 +82,13 @@ Revision history for Langertha-Holmgang
     helpers of Sim::Linux and the private boolean check removed, modules
     loaded at the top of the file instead of inside subs, World->clone and
     Sim::Linux::clone_state as the only deep copies
+  - Linux simulator: a read command no longer creates an empty key on a
+    device (systemctl without services, ip route without routes, readlink
+    -f, diff -r); psql reads settings without creating them; restic prune
+    --dry-run frees nothing; rsync -v/-n list only what the quick check
+    would transfer (size and mtime, -c, -I; -t keeps the mtime); diff reads
+    -x/-X/--exclude/--exclude-from as patterns on entry names and repeats
+    the given options in each file header like GNU diff
 
 0.002     2026-11-19 18:21:03Z
   - cpanfile declares the core modules the code loads but did not list:

@@ -673,6 +673,11 @@ The command line itself, as a class or object method — this is also how parts
 (Kubernetes: a command in a pod) call the simulator. A missing part dies here;
 L</run_command> turns that into the gap.
 
+A top-level key of a device that the line created empty (C<{}> or C<[]>) is removed
+again afterwards, on every device of the state: reading (C<systemctl list-units>
+without C<services>, C<ip route> without C<routes>) leaves the state as it was. A
+key that was there before stays, even when empty.
+
 =cut
 
 sub run {
@@ -687,10 +692,32 @@ sub run {
     # $? aus dem vorigen Glied einer Kette, die die Welt Glied fuer Glied ausfuehrt (_rc)
     local $START_RC = ref $dev eq 'HASH' ? delete $dev->{_rc} : undef;
     my $web = _web_world($ctx);
+    my %had = map { ( "$_" => { map { $_ => 1 } keys %$_ } ) } _devices( $dev, $ctx );
     Langertha::Holmgang::Sim::Linux::Http::before( $ctx->{state} ) if $web;
     my @r = $class->_run_inner( $dev, $line, $ctx );
     Langertha::Holmgang::Sim::Linux::Http::after( $ctx->{state} ) if $web;
+    _drop_new_empty( $_, $had{"$_"} ) for grep { $had{"$_"} } _devices( $dev, $ctx );
     return @r;
+}
+
+# Lesen aendert den Zustand nicht: ein Schluessel eines Geraets, den der Befehl leer
+# angelegt hat (Autovivification, "$dev->{services} //= {}" in einem Lesezweig), faellt
+# wieder weg — "systemctl list-units" ohne services, "ip r" ohne routes. Ein schon
+# vorhandener (auch leerer) Schluessel bleibt, ein angelegter mit Inhalt auch.
+sub _devices {
+    my ( $dev, $ctx ) = @_;
+    my $st = ref $ctx eq 'HASH' && ref $ctx->{state} eq 'HASH' ? $ctx->{state} : {};
+    my %seen;
+    return grep { ref $_ eq 'HASH' && !$seen{"$_"}++ } $dev, map { $st->{$_} } sort keys %$st;
+}
+
+sub _drop_new_empty {
+    my ( $dev, $had ) = @_;
+    for my $k ( grep { !$had->{$_} } keys %$dev ) {
+        my $v = $dev->{$k};
+        delete $dev->{$k} if ref $v eq 'HASH' && !%$v || ref $v eq 'ARRAY' && !@$v;
+    }
+    return;
 }
 
 # trap [--] BEFEHLE SIGNAL… | trap - SIGNAL… | trap -p | trap -l: gemerkt je Shell; EXIT
@@ -7739,10 +7766,11 @@ sub _nginx {
 # gleich: leer und Erfolg, verschieden: Ausgabe und Exit 1
 sub _diff {
     my ( $dev, $av ) = @_;
-    my @f = grep { !/\A-/ } @$av;
-    my $u = grep {/\A-[a-zA-Z]*u|\A--unified/} @$av;
-    my $r = grep {/\A-[a-zA-Z]*r|\A--recursive/} @$av;
-    my $q = grep {/\A-[a-zA-Z]*q|\A--brief/} @$av;
+    my ( $o, $err ) = _diff_opts( $dev, $av );
+    return ( $err, 0 ) if defined $err;
+    my @f = @{ $o->{files} };
+    my ( $u, $r, $q ) = @{ $o->{flag} }{qw( u r q )};
+    my @ex = map { _diff_glob($_) } @{ $o->{exclude} };
     return ( 'diff: missing operand', 0 ) if @f < 2;
     my ( $fa, $fb ) = map { _absp( s{(?<=.)/+\z}{}r ) } @f[ 0, 1 ];
     if ( _is_dir( $dev, $fa ) && _is_dir( $dev, $fb ) ) {
@@ -7752,6 +7780,7 @@ sub _diff {
             for my $p ( _under( $dev, $real ) ) {
                 my $x = substr $p, length($real) + 1;
                 next if !$r && $x =~ m{/};
+                next if grep { my $n = $_; grep { $n =~ $_ } @ex } split m{/}, $x;    # -x: der Name jedes Eintrags
                 $rel{$x}{$d} = 1;
             }
         }
@@ -7764,7 +7793,7 @@ sub _diff {
                 next;
             }
             my @d = _diff_text( [ split /\n/, _file_text( $dev, "$fa/$x" ) // '' ], [ split /\n/, _file_text( $dev, "$fb/$x" ) // '' ], $u, "$fa/$x", "$fb/$x" );
-            push @out, $q ? "Files $fa/$x and $fb/$x differ" : ( ( $u ? "diff -ru $fa/$x $fb/$x" : "diff -r $fa/$x $fb/$x" ), @d ) if @d;
+            push @out, $q ? "Files $fa/$x and $fb/$x differ" : ( join( ' ', 'diff', ( map { _diff_quote($_) } @{ $o->{given} } ), "$fa/$x", "$fb/$x" ), @d ) if @d;
         }
         return ( join( "\n", @out ), !@out );
     }
@@ -7777,6 +7806,71 @@ sub _diff {
     my @out = _diff_text( @t, $u, @f[ 0, 1 ] );
     @out = ("Files $f[0] and $f[1] differ") if $q && @out;
     return ( join( "\n", @out ), !@out );
+}
+
+# Optionen wie GNU diff: gebuendelt (-rq, -rx'*.tmp'), -x/-X mit dem Wert im selben
+# oder im naechsten Wort; die Werte sind keine Operanden. given: die Optionen, wie sie
+# dastehen — GNU diff wiederholt sie im Kopf jeder Datei (diff -r -x '*.tmp' a/f b/f)
+sub _diff_opts {
+    my ( $dev, $av ) = @_;
+    my %o = ( files => [], given => [], exclude => [], flag => {} );
+    my %long = ( unified => 'u', recursive => 'r', brief => 'q' );
+    my @a = @$av;
+    while (@a) {
+        my $x = shift @a;
+        next if $x eq '-' || $x eq '--';
+        if ( $x !~ /\A-/ ) { push @{ $o{files} }, $x; next }
+        push @{ $o{given} }, $x;
+        if ( $x =~ /\A--([\w-]+)(?:=(.*))?\z/s ) {
+            my ( $n, $v ) = ( $1, $2 );
+            $o{flag}{ $long{$n} } = 1 if $long{$n};
+            next unless $n =~ /\A(?:exclude|exclude-from|ignore-matching-lines|label|starting-file)\z/;
+            if ( !defined $v ) { $v = shift @a; push @{ $o{given} }, $v if defined $v }
+            return ( undef, "diff: option '--$n' requires an argument\ndiff: Try 'diff --help' for more information." ) unless defined $v;
+            push @{ $o{exclude} }, $n eq 'exclude-from' ? @{ _diff_from( $dev, $v ) // return ( undef, "diff: $v: No such file or directory" ) } : $v
+                if $n =~ /\Aexclude/;
+            next;
+        }
+        my @c = split //, substr( $x, 1 );
+        while ( defined( my $c = shift @c ) ) {
+            if ( $c =~ /\A[xXCDFILSUW]\z/ ) {
+                my $v = @c ? join( '', @c ) : shift @a;
+                return ( undef, "diff: option requires an argument -- '$c'\ndiff: Try 'diff --help' for more information." ) unless defined $v;
+                push @{ $o{given} }, $v unless @c;
+                push @{ $o{exclude} }, $c eq 'X' ? @{ _diff_from( $dev, $v ) // return ( undef, "diff: $v: No such file or directory" ) } : $v
+                    if $c =~ /[xX]/;
+                last;
+            }
+            $o{flag}{$c} = 1;
+        }
+    }
+    return ( \%o );
+}
+
+# -X DATEI: ein Muster je Zeile
+sub _diff_from {
+    my ( $dev, $p ) = @_;
+    my $t = _file_text( $dev, _absp($p) ) // return undef;
+    return [ grep {length} split /\n/, $t ];
+}
+
+# Muster wie fnmatch, gegen den Namen eines Eintrags
+sub _diff_glob {
+    my ($p) = @_;
+    ( my $re = quotemeta $p ) =~ s/\\\*/.*/g;
+    $re =~ s/\\\?/./g;
+    $re =~ s/\\\[((?:\\[!^])?)((?:(?!\\\]).)+)\\\]/'[' . ( length $1 ? '^' : '' ) . ( $2 =~ s{\\(.)}{$1}gr ) . ']'/ge;
+    return do { no warnings; eval { qr/\A$re\z/s } } // qr/\A\Q$p\E\z/;
+}
+
+# ein Wort, wie GNU diff es im Kopf zitiert (quotearg, Shell-Stil)
+sub _diff_quote {
+    my ($w) = @_;
+    return "''" unless length $w;
+    my $special = $w =~ /[\s!"\$&()*;<=>?\[\\^`|]/ || $w =~ /\A[#~]/ || $w =~ /\A[{}]\z/;
+    return $w unless $special || $w =~ /'/;
+    return qq{"$w"} if !$special && $w !~ /[\\"\$`!]/;
+    return "'" . ( $w =~ s/'/'\\''/gr ) . "'";
 }
 
 sub _diff_text {

@@ -415,8 +415,8 @@ sub _connect {
     return qq{psql: error: $where: FATAL:  role "$user" is not permitted to log in} unless $role->{login} || $role->{superuser};
     return qq{psql: error: $where: FATAL:  database "$db" does not exist} unless ( $pg->{databases} || {} )->{$db} || $db eq 'postgres';
     my $n = _activity_n($pg);
-    my $max = $pg->{settings}{max_connections} // 100;
-    my $res = $pg->{settings}{superuser_reserved_connections} // 3;
+    my $max = ( $pg->{settings} || {} )->{max_connections} // 100;
+    my $res = ( $pg->{settings} || {} )->{superuser_reserved_connections} // 3;
     return "psql: error: $where: FATAL:  sorry, too many clients already" if $n >= $max;
     return "psql: error: $where: FATAL:  remaining connection slots are reserved for non-replication superuser connections"
         if $n >= $max - $res && !$role->{superuser};
@@ -962,7 +962,7 @@ sub _fn {
     return $sess->{db} if $name eq 'current_database';
     if ( $name eq 'pg_sleep' ) { _slept( $pg, $sess, $v[0], $env->{stmt} ); return '' }
     if ( $name eq 'current_setting' ) {
-        my $s = $pg->{settings}{ $v[0] // '' };
+        my $s = ( $pg->{settings} || {} )->{ $v[0] // '' };
         die qq{unrecognized configuration parameter "$v[0]"\n} unless defined $s;
         return $s;
     }
@@ -1031,7 +1031,7 @@ sub _statement {
     return ( '', 1 ) if $u =~ /\A(?:BEGIN|COMMIT|ROLLBACK|END|START TRANSACTION)\b/i;
     if ( $u =~ /\ASHOW (\w+)\z/i ) {
         my $k = lc $1;
-        return _err(qq{unrecognized configuration parameter "$k"}) unless defined $pg->{settings}{$k};
+        return _err(qq{unrecognized configuration parameter "$k"}) unless defined( ( $pg->{settings} || {} )->{$k} );
         return ( _table( $sess, [$k], [ [ $pg->{settings}{$k} ] ], text => 1 ), 1 );
     }
     if ( $u =~ /\AALTER SYSTEM (SET|RESET) (\w+)(?: ?(?:=|TO) ?(?:'([^']*)'|(\S+)))?\z/i ) {
@@ -1177,7 +1177,7 @@ sub _gap { my ($st) = @_; push @GAPS, "psql: $st"; return ( '', 0 ) }
 sub _checkpoint {
     my ( $pg, $dev ) = @_;
     # max_slot_wal_keep_size: ein Slot, der mehr zurueckhaelt, wird ungueltig
-    my $lim = $pg->{settings}{max_slot_wal_keep_size} // -1;
+    my $lim = ( $pg->{settings} || {} )->{max_slot_wal_keep_size} // -1;
     if ( "$lim" ne '-1' ) {
         my $b = _bytes( $lim =~ s/B\z//ir =~ s/\A(\d+)\z/${1}M/r );
         for my $s ( values %{ $pg->{slots} || {} } ) {

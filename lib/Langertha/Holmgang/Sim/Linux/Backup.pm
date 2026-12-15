@@ -33,9 +33,11 @@ C<corrupt: true> makes a damaged archive:
 Commands: C<tar -c|-x|-t [-z|-j|-J] [-v] -f archive [-C dir] [--strip-components=N]
 [--exclude=pattern] [-k] [-O] [-T list|--files-from=list] [--remove-files] [member …]> (bundled like C<xzvf>; as root
 with owner, mode and time; without C<-C> into the current directory, default
-F</root>), C<rsync [-a|-r|-p|-o|-g|-t|-v|-n|-h|-P] [--delete] [--exclude=pattern]
+F</root>), C<rsync [-a|-r|-p|-o|-g|-t|-v|-n|-c|-I|-h|-P] [--delete] [--exclude=pattern]
 source … dest> (local and C<host:path> to another device; a trailing slash on
-the source = contents instead of the directory), C<sha256sum [-c list] file …>
+the source = contents instead of the directory; C<-v> and C<-n> list only what the
+quick check would transfer: a file whose size and C<mtime> match the target's,
+with C<-c> whose content matches, is left out, with C<-I> nothing is), C<sha256sum [-c list] file …>
 (checksum from the entry's C<sha256>, else from the content), C<gzip -t>.
 
 B<restic>: repositories live on the device that holds them:
@@ -54,7 +56,8 @@ unlock|backup|stats> with C<--host>, C<--path>, C<--tag>, C<--target>,
 C<--include>, C<--exclude>, C<--keep-last|hourly|daily|weekly|monthly|yearly N>,
 C<--group-by>, C<--prune>, C<--dry-run>. C<forget> computes retention like
 restic (per group of host and paths, newest first, per rule one snapshot per
-day/week/month); forgotten data is freed only by C<prune> (or C<--prune>).
+day/week/month); forgotten data is freed only by C<prune> (or C<--prune>);
+C<prune --dry-run> reports it and frees nothing.
 
 =cut
 
@@ -358,6 +361,17 @@ sub _ex_match {
     return 0;
 }
 
+# Schnellpruefung wie rsync: gleiche Groesse und Zeit (mit -c gleicher Inhalt, mit -I
+# nie) — die Datei wird nicht uebertragen und nicht gelistet
+sub _uptodate {
+    my ( $s, $d, $o ) = @_;
+    return 0 if !$d || $o->{I};
+    my $size = sub { defined $_[0]{content} ? length $_[0]{content} : _L( '_bytes', $_[0]{size} // 0 ) };
+    return 0 unless $size->($s) == $size->($d);
+    return ( $s->{content} // $s->{sha256} // '' ) eq ( $d->{content} // $d->{sha256} // '' ) if $o->{c};
+    return ( $s->{mtime} // '' ) eq ( $d->{mtime} // '' );
+}
+
 =func rsync
 
 C<rsync> (see above).
@@ -375,6 +389,8 @@ sub rsync {
         elsif ( $x eq '--delete' || $x =~ /\A--delete-(?:after|before|during|delay)\z/ ) { $o{delete} = 1 }
         elsif ( $x eq '--delete-excluded' ) { $o{delete} = $o{delexcl} = 1 }
         elsif ( $x eq '--dry-run' ) { $o{n} = 1 }
+        elsif ( $x eq '--checksum' ) { $o{c} = 1 }
+        elsif ( $x eq '--ignore-times' ) { $o{I} = 1 }
         elsif ( $x eq '--archive' ) { $o{a} = 1 }
         elsif ( $x eq '--recursive' ) { $o{r} = 1 }
         elsif ( $x eq '-e' || $x eq '--rsh' ) { shift @a }
@@ -422,10 +438,11 @@ sub rsync {
         }
         for my $f (@files) {
             my ( $from, $to, $rel ) = @$f;
-            push @out, $rel if $o{v} || $o{n};
+            push @out, $rel if ( $o{v} || $o{n} ) && !_uptodate( _entry( $sd, $from ), _entry( $dd, $to ), \%o );
             next if $o{n};
             my $e = copy_entry( _entry( $sd, $from ), $keep );
             if ( !$keep && $o{p} ) { $e->{mode} = _entry( $sd, $from )->{mode} if ref _entry( $sd, $from ) eq 'HASH' && defined _entry( $sd, $from )->{mode} }
+            if ( !$keep && $o{t} ) { $e->{mtime} = _entry( $sd, $from )->{mtime} if defined _entry( $sd, $from )->{mtime} }
             _put( $dd, $to, $e );
         }
     }
@@ -659,7 +676,7 @@ sub restic {
         }
         return ( join( "\n", @l ), 1 );
     }
-    if ( $cmd eq 'prune' ) { return ( _prune($r), 1 ) }
+    if ( $cmd eq 'prune' ) { return ( _prune( $r, $o{dry} ), 1 ) }
     if ( $cmd eq 'backup' ) {
         return ( 'Fatal: nothing to backup, please specify source files/dirs', 0 ) unless @rest;
         my %files;
@@ -678,13 +695,16 @@ sub restic {
     return ( "Error: unknown command \"$cmd\" for \"restic\"\nRun 'restic --help' for usage.", 0 );
 }
 
+# --dry-run: dieselbe Statistik, dann Schluss wie restic — nichts freigegeben, kein "done"
 sub _prune {
-    my ($r) = @_;
+    my ( $r, $dry ) = @_;
     my $p = _L( '_bytes', $r->{prunable} // 0 );
+    my $out = "loading indexes...\nfinding data that is still in use for snapshots\nsearching used packs...\ncollecting packs for deletion and repacking\nto delete: " . _L( '_human', $p );
+    return $out if $dry;
     my $s = _L( '_bytes', $r->{size} // 0 );
     $r->{size} = _L( '_human', $s - $p > 0 ? $s - $p : 0 ) if $p;
     delete $r->{prunable};
-    return "loading indexes...\nfinding data that is still in use for snapshots\nsearching used packs...\ncollecting packs for deletion and repacking\nto delete: " . _L( '_human', $p ) . "\ndone";
+    return "$out\ndone";
 }
 
 1;

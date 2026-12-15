@@ -302,7 +302,7 @@ subtest 'Journal nach Start/Neustart, find -type d' => sub {
     $state->{srv}{files}{'/opt/r/2/lib/A.pm'}     = "a\n";
     $state->{srv}{files}{'/opt/r/2/lib/B.pm'}     = "b\n";
     is( sh('diff -r /opt/r/1/ /opt/r/2/'), "diff -r /opt/r/1/app.conf /opt/r/2/app.conf\n1c1\n< port 1\n---\n> port 2\nOnly in /opt/r/2/lib: B.pm", 'diff -r ueber Verzeichnisse' );
-    is( sh('diff /opt/r/1 /opt/r/2'), "diff -r /opt/r/1/app.conf /opt/r/2/app.conf\n1c1\n< port 1\n---\n> port 2", 'diff ohne -r: nur die oberste Ebene' );
+    is( sh('diff /opt/r/1 /opt/r/2'), "diff /opt/r/1/app.conf /opt/r/2/app.conf\n1c1\n< port 1\n---\n> port 2", 'diff ohne -r: nur die oberste Ebene' );
     is( sh('which mysqld ls redis-cli'), "/usr/bin/ls", 'which: ohne Datenbank kein mysqld/redis-cli' );
     ok( !( sh('which tcpdump') )[1], 'which: nicht installiert ist Exit 1' );
 }
