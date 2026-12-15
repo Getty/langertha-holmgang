@@ -75,11 +75,15 @@ Revision history for Langertha-Holmgang
   - Postgres simulator: pg_replication_slots has all its known columns; a
     physical slot shows plugin, datoid and database as NULL, a logical one
     its plugin, datoid and database from the state
-  - amtool simulator reads its flags per command like amtool 0.28: global
-    flags anywhere, an unknown long flag or one that belongs to another
-    command and a value flag without a value fail with the real message and
-    change nothing, an empty --alertmanager.url is the default URL, a real
-    flag the simulation does not evaluate is a sim_gap
+  - amtool in the Linux simulator behaves like amtool 0.28.1: global flags
+    anywhere, short flags per command, an unknown command or flag and a
+    value flag without a value fail with the real message and change
+    nothing, an empty --alertmanager.url is the default URL, a real flag
+    the simulation does not evaluate is a sim_gap; config [show] prints the
+    running configuration, --version and --help answer; alert and silence
+    query filter by matchers, alert query takes -s and -a; check-config
+    reports each file on one line; a failed silence add leaves the state
+    alone
   - Report->read, and with it holmgang report, refuses a directory with
     "Is a directory" on every system; some systems read it as a broken
     report, others answered "Permission denied"

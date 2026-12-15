@@ -181,7 +181,7 @@ for my $bad (
 for my $form (
     [ 'silence query --within', "amtool silence query --within 1h --alertmanager.url=$url" ],
     [ 'silence query --output', "amtool silence query --output=json --alertmanager.url=$url" ],
-    [ 'alert query --silenced', "amtool alert query --silenced --alertmanager.url=$url" ],
+    [ 'alert query --inhibited', "amtool alert query --inhibited --alertmanager.url=$url" ],
     [ 'globales Flag vor dem Befehl', "amtool --output json alert query --alertmanager.url=$url" ],
 ) {
     my ( $name, $command ) = @$form;
@@ -196,7 +196,7 @@ for my $form (
 # check-config arbeitet auf der normalisierten Argumentliste: globale Flags samt
 # getrenntem Wert sind keine Dateien, eine leere URL stört nicht, ein
 # unbekanntes Flag scheitert.
-my $cc = qr{\AChecking '/etc/alertmanager/alertmanager\.yml'\n  SUCCESS\n};
+my $cc = qr{\AChecking '/etc/alertmanager/alertmanager\.yml'  SUCCESS\n};
 for my $form (
     [ 'URL mit getrenntem Wert', "amtool check-config --alertmanager.url $url /etc/alertmanager/alertmanager.yml" ],
     [ 'URL vor dem Befehl', "amtool --alertmanager.url $url check-config /etc/alertmanager/alertmanager.yml" ],
