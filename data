@@ -1,0 +1,26 @@
+---
+claimed_at: 2026-12-15T03:46:52Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T03:46:52Z
+created: 2026-12-09T17:29:10Z
+id: 109
+priority: medium
+started: 2026-12-15T03:09:05Z
+status: done
+tags:
+- simulator
+title: 'Kubernetes simulator: -o jsonpath/custom-columns over several names or kinds,
+  go-template, field selectors, config get-contexts, diff, get --raw'
+updated: 2026-12-15T03:46:52Z
+---
+
+-o jsonpath= and -o custom-columns= work for one kind with zero or one name. With several names (get svc a b), several kinds (get deploy,rs) or the derived kinds endpoints and rs, they are a gap; real kubectl builds a List with items and applies the template to it. Also gaps: -o go-template=, config get-contexts (table with CURRENT, NAME, CLUSTER, AUTHINFO, NAMESPACE), diff -f file (unified diff against the live object, exit 1 on difference) and describe endpoints. --field-selector on get events or get pods is recorded as a gap, but the output is printed without filtering. get --raw /api/v1/... answers "unknown flag: --raw", which is wrong: real kubectl returns the API JSON. The jsonpath evaluation itself is correct. Code: Sim/Linux/Kubernetes.pm (field selector, -o path, unknown flag, config, describe; no diff). Test idea: two deployments, get deploy a b -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' prints both names; get events --field-selector reason=Failed shows only those events; get --raw on a namespaced path returns the object as JSON.
+
+2026-12-15 03:24 sim-worker: red tests first in t/sim/kube_lists.t (8 subtests: lists over names/kinds/-A, endpoints+rs API form, --field-selector, get --raw, config get-contexts, describe endpoints, go-template, diff -f): 79 assertions red, 21 green before the fix. Evidence from kubectl v1.30.4 client in a throwaway container without network: get-contexts table (tabwriter keeps trailing padding when NAMESPACE is empty; 'error: context X not found', several missing without 'error:'), --raw client errors (arguments / --output / -l / no leading slash), 'name cannot be provided when a selector is specified', resource/name mixing error, go-template printing (map[k:v], <no value>, range else, index, len, trim markers).
+
+2026-12-15 03:37 Green: t/sim/kube_lists.t 8/8 subtests (red before: 79 failed, 21 passed). t/sim/ complete: 64 files, 2325 tests; the only red one was the old kubernetes.t claim '--field-selector is a gap'. It is now replaced by 'modelled, healthy namespace has no Failed events', and kubernetes.t, kubernetes_adv.t, kube_lists.t and 00-load are green. POD updated (state key contexts, lists/printers, field-selector fields, get --raw, get-contexts, describe endpoints, diff -f). Remaining gaps: other field-selector fields; raw subresources, query strings and unmodelled kinds; go-template beyond fields/range/if/index/len (e.g. printf, {{range.items}} without a space); diff with Namespace documents; -o jsonpath-file/template-file. Drift, not fixed: Linux _diff_unified always prints ',1' counts (GNU omits them); one kind without a name with -o json and only one item prints a bare object (real: List); a table with several names where one is missing shows only the error; get nodes NAME ignores the name; namespaces/nodes/events -o json print tables; get pods NAME -l without an error; config use-context not modelled.
+
+2026-12-15 03:46 Commit be1c03a (rebased auf 7e15331); Vollsuite grün: Files=126, Tests=4265, PASS; übersprungen nur die drei Env-Dateien. Altfehler in k125.
+
+2026-12-15 03:46 Commit be1c03a auf main (ff); Vollsuite grün 126/4265; Altfehler in k125
