@@ -1,0 +1,34 @@
+---
+claimed_at: 2026-12-15T05:38:37Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T05:38:37Z
+created: 2026-12-15T04:09:26Z
+id: 130
+priority: low
+started: 2026-12-15T04:34:05Z
+status: done
+tags:
+- simulator
+- bug
+title: 'Linux simulator: ss misses http: applications, active .socket units do not
+  listen, systemd-resolved has no port, wget on an unknown host, old nginx wget path
+  -O handling, Monitoring refused without exit 4'
+updated: 2026-12-15T05:38:37Z
+---
+
+Bugs noted while building k111 (follow-up), checked against GNU Wget 1.21.3 and Debian: (1) ss -tlnp does not list applications under http:, although /dev/tcp and wget now treat them as listening. (2) active .socket units count as not listening in _listeners. (3) systemd-resolved has no entry in %SVC_PORT, although it listens on 127.0.0.53:53 (and 127.0.0.54:53). (4) wget with an unknown host name prints one line instead of the time stamp plus "Resolving x (x)... failed: Name or service not known." and "wget: unable to resolve host address 'x'". (5) the old nginx static-file wget path overwrites an existing file instead of writing NAME.1, and does not leave an empty -O FILE on failure. (6) the Monitoring refused path prints a bare "failed: Connection refused." without stamp and Connecting line and without exit code 4. Code: Sim/Linux.pm (_listeners, %SVC_PORT, _wget), Sim/Linux/Monitoring.pm. Test idea: an http: application on 8080: ss -tln lists 127.0.0.1:8080; wget http://nohost/ prints the three resolve lines and exits 4.
+
+2026-12-15 04:34 Worker start: worktree k130-listen on 73e3a5c; reading _listeners, %SVC_PORT, _wget, Monitoring.pm
+
+2026-12-15 04:40 Verified in a throwaway bookworm container (GNU Wget 1.21.3, --network none): unknown host = stamp + 'Resolving x (x)... failed: Name or service not known.' + "wget: unable to resolve host address 'x'", rc 4, -q silent; -O FILE is left empty on resolve failure, refused and 403; refused localhost = Resolving ::1, 127.0.0.1 + two Connecting lines, rc 4; -q on 403 prints nothing, rc 8; stamp URL drops :80 and adds a trailing /. Plan: http: apps and TCP ListenStream= of active .socket units into _ss (so _listeners has one source), resolved on 127.0.0.53:53/127.0.0.54:53, one formatter for the nginx-static and Prometheus/Alertmanager wget paths. Writing red tests first (t/sim/wget_listeners.t).
+
+2026-12-15 04:43 Red tests in t/sim/wget_listeners.t (26 of 43 red before the fix), green after: _ss lists http: apps and active .socket units (_socket_listen), _listeners reads them from ss, resolved on 127.0.0.53/54:53, one wget formatter for nginx-static and Prometheus/Alertmanager, _wget_free for NAME.1. Running prove -lr t/sim/ now.
+
+2026-12-15 04:47 fertig zur Pruefung. Worktree .claude/worktrees/k130-listen (branch k130-listen on 73e3a5c), uncommitted. Changed: lib/Langertha/Holmgang/Sim/Linux.pm (_ss lists http: apps and TCP ListenStream= of active .socket units; _socket_listen + %UNIX_SOCKET; _listeners reads both from ss, an active socket unit without a known listen makes the ports unknown; %SVC_PORT takes addr:port, systemd-resolved 127.0.0.53:53/127.0.0.54:53; _tcp_probe loopback match narrowed to a 127.0.0.1 listener; one wget formatter for nginx-static and Prometheus/Alertmanager: stamp, Connecting, status 4/8, -q silent, -O FILE left empty on every failure, NAME.1 via _wget_free (shared with _wget_http), stamp URL without :80; unknown host with Resolving line; POD). New t/sim/wget_listeners.t (43 tests, 26 red before). Changed claims (-q is silent in real wget, verified): monitoring.t:160 and :178, monitoring_api.t:95 drop -q; linux_messung.t:509 expects the three resolve lines. prove -lr t/sim/: 71 files, 2499 tests, PASS; also t/world_wget.t, t/world.t, t/report/build.t PASS. Residual (not fixed, verified against bookworm wget 1.21.3 where stated): _wget_http drops the query string from the saved name (real: 'query?query=up'); old nginx path --spider lacks 'Spider mode enabled.' and prints ERROR instead of 'Remote file does not exist -- broken link!!!' on 404; Forgejo wget path uses BusyBox wording; Http::listens still treats every 127/8 address as one; resolved LLMNR on 5355 not modelled (unverified); %SVC_PORT services are probed but not shown by ss.
+
+2026-12-15 04:47 Correction to the previous note: prove -lr t/sim/ ran 71 files and 2455 tests (not 2499), all PASS.
+
+2026-12-15 05:38 Committed as 65aad54 (on main via ff-merge 00a6328). Full suite green on 00a6328: 134 files, 4462 tests, PASS. Remaining findings on k134.
+
+Landed 65aad54
