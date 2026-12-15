@@ -1,0 +1,19 @@
+---
+block_reason: Braucht Beleg vom echten RouterOS (Ausgabe von lease print stats auf
+  v7)
+blocked: true
+class: standard
+created: 2026-12-15T00:10:00Z
+id: 118
+priority: low
+status: backlog
+tags:
+- simulator
+- routeros
+- evidence
+title: 'RouterOS simulator: /ip dhcp-server lease print stats needs evidence from
+  a real device'
+updated: 2026-12-15T00:10:14Z
+---
+
+Split from k82. Command forms: /ip dhcp-server lease print stats, also relative (/ip dhcp-server lease then print stats), slash path (/ip/dhcp-server/lease/print/stats), abbreviated (/ip dhcp-s le pr st) and inside a chain (...; /system identity print). State on main: the line matches the print ... stats gap pattern: ok, empty output, sim_gap with the whole line, later commands of the same line do not run; the abbreviation pr st gives the parser error "expected end of command (line 1 column 18)" because the gap pattern only knows the full word stats. A version that printed active-leases (= status bound) and total-leases was dropped: the primary documentation backs only the bound status, so it would be an invented success. Needed evidence, real output on RouterOS v7 (note the version): field names, layout and indentation; which lease states count (bound, waiting, offered, busy; static vs dynamic; disabled leases); output for an empty list; whether pr st is accepted; whether print stats continues cleanly with later commands in a chain. Overlaps k105 (print stats in other menus).
