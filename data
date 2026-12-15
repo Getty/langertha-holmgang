@@ -1,0 +1,29 @@
+---
+claimed_at: 2026-12-15T05:39:04Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T05:39:04Z
+created: 2026-12-15T04:08:52Z
+id: 128
+priority: low
+started: 2026-12-15T04:33:13Z
+status: done
+tags:
+- simulator
+- bug
+title: 'Redis simulator: FLUSHALL/FLUSHDB leave the data store, INCR on text answers
+  1, unknown keys answer nil when the store is partial, -n 01 and -n above databases'
+updated: 2026-12-15T05:39:04Z
+---
+
+Bugs noted while fixing k123 (follow-up), checked against redis 7.0.15: (1) FLUSHALL and FLUSHDB reset the key count but leave data (and data_dbs), so GET and KEYS still return the old keys while DBSIZE says 0. (2) INCR on a non-number (SET s abc; INCR s) answers (integer) 1 with a Perl warning; real Redis: ERR value is not an integer or out of range. (3) when data knows fewer keys than keys.dbN says, GET, EXISTS, TTL, TYPE and DEL on a key not in data answer nil or 0 instead of a sim_gap; an existing test asserts the nil on purpose, so changing it means changing that claim. (4) -n is not normalised (-n 01 becomes db01, not db1) and a database number at or above databases is not refused (real: ERR DB index is out of range). Code: Sim/Linux/Redis.pm.
+
+2026-12-15 04:37 Worktree k128-redis from main 43dbbd3. Real answers probed in throwaway redis:7.0.15 containers (--network none, removed): -n is atoi with int truncation (01 -> 1, abc -> 0, 1x -> 1, 99999999999 -> 1215752191); a database at/above databases or negative prints 'SELECT N failed: ERR DB index is out of range' on stderr and the command still runs on db 0 (exit 0); with requirepass and no password 'SELECT N failed: NOAUTH Authentication required.'; --scan after a failed SELECT exits 1 with no keys. INCR/INCRBY/DECR/DECRBY on a non-integer: 'ERR value is not an integer or out of range' (also for +5, ' 5', -0, 007, empty); overflow 'ERR increment or decrement would overflow', DECRBY LLONG_MIN 'ERR decrement would overflow'; the increment is parsed before the type check.
+
+2026-12-15 04:39 Red tests written: t/sim/redis_data.t (five new subtests: FLUSHDB, FLUSHALL, INCR family, partial store, -n) and t/sim/redis_reads.t:111 (GET on an unknown key in a partial store now asserts a gap instead of nil). All new assertions fail on 43dbbd3 for the reasons on the card. Implementing in Sim/Linux/Redis.pm next.
+
+2026-12-15 04:47 Fertig zur Pruefung. Worktree .claude/worktrees/k128-redis (branch k128-redis, not committed). Sim/Linux/Redis.pm: FLUSHALL drops data and data_dbs, FLUSHDB the store of the selected database; INCR plus newly modelled INCRBY/DECR/DECRBY with exact arity, the step parsed first, WRONGTYPE, 'ERR value is not an integer or out of range', both overflow errors, no Perl warning; _int_text no longer takes '-0' (string2ll; OBJECT ENCODING of '-0' is embstr, verified); GET/EXISTS/TTL/TYPE/DEL on a key outside a partial store are a sim_gap (DEL checks before touching the state); -n and -u .../N are read like atoi (int truncation), SELECT failure (out of range, or NOAUTH without a password) prints 'SELECT N failed: ...' and runs on database 0, --scan then exits 1. POD updated, no new state key. Changed claim: t/sim/redis_reads.t:111 'GET other' on a partial store was nil on purpose, now a gap. Verified: PERL5LIB=core lib prove -lr t/sim/ -> 68 files, 2404 tests, PASS; t/00-load.t PASS. Full suite not run. Remaining findings (not fixed): SET/HSET/PUSH and INCR family on an unknown key of a partial store count a new key / start from 0; FLUSHALL/FLUSHDB accept any argument (real: only ASYNC/SYNC, else ERR syntax error); FLUSHALL with save points does not save at once (real 7.0 does), so a later restart brings the old key count back; GET/EXISTS/TTL/TYPE without a key answer instead of the arity error, EXISTS with several keys counts only the first.
+
+2026-12-15 05:38 Committed as 00a6328. Full suite green on 00a6328: 134 files, 4462 tests, PASS. Remaining findings on k133.
+
+Landed 00a6328
