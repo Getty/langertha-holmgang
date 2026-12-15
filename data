@@ -1,0 +1,33 @@
+---
+class: standard
+completed: 2026-12-15T08:35:25Z
+created: 2026-12-15T05:33:21Z
+id: 135
+priority: low
+started: 2026-12-15T07:57:03Z
+status: done
+tags:
+- simulator
+- bug
+title: 'Kubernetes and Helm simulators: delete success line group, quoted ambiguous
+  strings in -o yaml, helm --kube-context, helm values quoting'
+updated: 2026-12-15T08:35:25Z
+---
+
+Leftovers from k131: kubectl delete prints deployment "x" deleted without the group (real: deployment.apps "x" deleted, unverified); kubectl -o yaml double-quotes strings that look like a number or bool ("2", "true", verified) where YAML::XS writes '2', undef probably null vs ~ (unverified); helm --kube-context is ignored (real: that context's namespace applies and HELM_KUBECONTEXT is set, verified); helm get values / show values via Helm::_dump still write '' for an empty string (real form unverified). Code: Sim/Linux/Kubernetes.pm, Sim/Linux/Helm.pm.
+
+2026-12-15 08:04 Evidence (kubectl v1.30.4 against a fake API server, offline container): delete prints deployment.apps "web" deleted, ingress.networking.k8s.io "i1" deleted, pod/configmap/namespace without group. -o yaml (kubectl create configmap --dry-run=client -o yaml): every string go-yaml v2 would resolve to a non-string is double-quoted ("2", "1.5", "true", "yes", "on", "y", "N", "null", "~", "0x1F", "0o17", "017", "1_000", "+1", "1e3", ".inf", ".nan", "2026-01-02", "2026-1-2", timestamps, base-60 "1:30"); NaN, Infinity, 1e, tRUE, nULL stay plain (YAML::XS quotes NaN/Infinity, leaves yes/on/y/True/0x1F/dates plain); null is written null (YAML::XS: ~). Multi-line strings: go-yaml writes | / |- blocks, YAML::XS double-quoted with \n — outside this card, noted only.
+
+2026-12-15 08:06 Evidence helm v3.15.4 (binary from alpine/helm, fake API server, offline): get values / get values -o yaml / --all use the same encoder as kubectl -o yaml: a: "", b: "2", c: "true", d: "yes", e: "2026-01-02", f: null, i: NaN plain, keys that resolve too ("n":, "y":), multi-line as |- block. --kube-context X: namespace of context X (apps), a context without namespace -> default, -n wins; helm env shows HELM_KUBECONTEXT="X" and HELM_NAMESPACE of X; unknown context: get/list fail with Error: Kubernetes cluster unreachable: context "nope" does not exist (exit 1), helm env still prints with HELM_NAMESPACE="default"; context of another cluster -> unreachable (simulation: gap, like config use-context). helm show values prints the chart's values.yaml verbatim (comments, '' and "" as written) - the sim has no file text.
+
+2026-12-15 08:13 Fix in place (worktree k135-kube): Kubernetes.pm delete keeps the group (SINGULAR); _yaml now via new go_yaml (YAML::XS with QuoteNumericStrings=0 plus placeholders for strings go-yaml v2 resolve() would type: words table, numbers, sexagesimal, timestamps -> "…", undef -> null); all 78 single-line probe strings now byte-equal to real kubectl. Helm.pm: --kube-context sets the namespace of that context (no ns: default, -n wins), HELM_KUBECONTEXT in helm env, unknown context -> real error text on list/status/history/get/install/upgrade/rollback/uninstall, other cluster -> gap; values output (get values, get all, show values, dry-run USER-SUPPLIED) via go_yaml. Red tests first in t/sim/kube_api_text.t (4 new subtests), now green; t/sim/ running.
+
+2026-12-15 08:14 Also found (not fixed, outside the card): (1) multi-line strings: kubectl -o yaml and helm values write | / |- blocks, the sim double-quoted "a\nb" (verified with kubectl v1.30.4 and helm 3.15.4). (2) helm get values --all drops a user value null when the chart has no such key; real helm keeps f: null in COMPUTED VALUES (_merge). (3) helm env of the sim lacks HELM_BURST_LIMIT, HELM_DEBUG, HELM_KUBEAPISERVER/ASGROUPS/ASUSER/CAFILE/INSECURE_SKIP_TLS_VERIFY/TLS_SERVER_NAME/TOKEN, HELM_PLUGINS, HELM_QPS that real 3.15.4 prints. (4) kubectl delete --dry-run=client prints deployment.apps "web" deleted (dry run), not modelled. (5) helm manifests (get manifest, template, get all MANIFEST) still go through YAML::XS; real output is the chart's template text, not checkable offline.
+
+2026-12-15 08:15 Ready for review (fertig zur Pruefung): files lib/Langertha/Holmgang/Sim/Linux/Kubernetes.pm, lib/Langertha/Holmgang/Sim/Linux/Helm.pm, t/sim/kube_api_text.t (4 new subtests, red before the fix). PERL5LIB=core prove -lr t/sim/: Files=79, Tests=2761, PASS. No existing test claim changed. Not committed.
+
+2026-12-15 08:26 Committed as 81f5215 on branch k135-kube, rebased onto k138-redact (f1f0bb4). Not on main yet.
+
+2026-12-15 08:35 Landed on main as 81f5215.
+
+Landed on main as 81f5215
