@@ -1,0 +1,30 @@
+---
+claimed_at: 2026-12-15T04:40:35Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T04:40:35Z
+created: 2026-12-09T17:28:28Z
+id: 104
+priority: medium
+started: 2026-12-15T04:12:18Z
+status: done
+tags:
+- simulator
+title: 'PostgreSQL simulator: SET ROLE / SET param, pg_hba_file_rules.error, more
+  catalogs, psql -f and stdin'
+updated: 2026-12-15T04:40:35Z
+---
+
+SET ROLE r, RESET ROLE, SET SESSION AUTHORIZATION and SET param = value in a session are gaps. In a real session they change current_user and permission checks, or the session setting, until the end of the psql call. pg_hba_file_rules lacks netmask, options and error; any query naming error is a gap. error is NULL for valid lines and holds the parse error for broken ones, the usual way to check pg_hba.conf before a reload. Further gaps: pg_proc/pg_namespace lookups, pg_locks, information_schema.columns/role_table_grants, pg_policy, pg_db_role_setting, pg_available_extensions, \dx, \df; also psql -f file, SQL on stdin (heredoc, interactive) and psql through a connection pooler port. Code: Sim/Linux/Postgres.pm REAL_COLS vs _view, psql -f / interactive / pooler branches, _select for unmodelled pg_* views. Test idea: SET ROLE to a role without SELECT on a table, then SELECT returns "permission denied"; pg_hba_file_rules on a file with one invalid line shows error on that line only; psql -f runs the statements of a file from the state.
+
+2026-12-15 01:41 Restbefunde aus k102/k103 (PostgreSQL 15 als Maßstab): Fehler außerhalb der neuen SQL-Prüfung haben keine LINE-Zeile ('column "x" does not exist' bleibt einzeilig, ein bestehender Test erwartet das); Intervalle ab 24 h erscheinen als 26:00:00 statt '1 day 02:00:00'; pg_database_size liefert 0; Rollen ohne Rechte sehen ganz pg_stat_activity; SELECT * auf älteren Views listet Spalten alphabetisch; pg_class.reltuples als Ganzzahl statt float4; oid-Spalten enthalten Namen; ein unbekanntes Tabellenpräfix (echt: 'missing FROM-clause entry') ist ein Gap.
+
+2026-12-15 04:19 sim-worker: Restbefunde k102/k103 umgesetzt (Worktree k104-postgres, belegt mit postgres:15-Container): Zeitstempeldifferenz mit Tagen ('1 day 02:00:00', '-1 days -02:00:00'); reltuples als float4 (1.2e+06); SELECT * in Katalogreihenfolge (fehlende Spalte = Gap); OID-Spalten tragen Zahl, wo bekannt (oid im State, feste initdb-OIDs), sonst Gap beim Zeigen, JOIN/::regrole weiter ueber den Namen; pg_stat_activity fremder Rollen mit <insufficient privilege>; pg_database_size aus databases.<db>.size, sonst Gap; unbekannter Qualifier: 'missing FROM-clause entry' / 'invalid reference ... HINT'. Weiter: pg_hba_file_rules.
+
+2026-12-15 04:26 sim-worker: pg_hba_file_rules (address/netmask getrennt, options, error mit Wortlaut aus postgres:15, unbelegte Fehlerformen = Gap), SET ROLE/RESET ROLE/SET SESSION AUTHORIZATION/SET|RESET param/SHOW role|session_authorization|is_superuser, psql -f DATEI und stdin (Heredoc, Pipe, Umleitung; weiter nach Fehler, Praefix psql:DATEI:ZEILE, -v ON_ERROR_STOP=1) umgesetzt; 'column ... does not exist' jetzt mit LINE-Zeile. Neuer Test t/sim/pg_session.t. Laeuft: Simulator-Tests.
+
+2026-12-15 04:30 sim-worker: fertig zur Pruefung (nicht committet, Worktree k104-postgres). prove -lr t/sim/: 67 Dateien gruen; t/sim/pg_session.t gegen den alten Code 6/6 Subtests rot, jetzt gruen. Geaenderte Testbehauptungen: postgres.t (Alias m ohne Quelle jetzt echter Fehler statt 'laeuft oder Luecke'), pg_replication_slots_columns.t und pg_replication_views.t (column ... does not exist mit LINE-Zeile wie PG 15). Offen: weitere Kataloge (dx, df, pg_available_extensions, information_schema.columns/role_table_grants, pg_policy, pg_db_role_setting, pg_locks, pg_proc) bleiben Gap; psql ueber Pooler-Port Gap; Leerzeile nach jeder Tabelle bei mehreren Ergebnissen (echtes psql) fehlt im Simulator weiterhin (Drift, auch -c); Wortlaut 'permission denied to set session authorization' mit Rollenname aus 15.20 belegt, der Simulator nennt 15.8 (dort evtl. ohne Namen, nicht belegt); pg_settings.sourcefile bei source=session nicht belegt (NULL gesetzt); Leserechte von psql -f auf die Datei nicht geprueft; ORDER BY auf OIDs ohne bekannte Zahl ordnet nach Name.
+
+2026-12-15 04:40 73e3a5c landed on local main; full suite on 73e3a5c green: 133 files, 4414 tests, PASS. Remaining findings are on k132.
+
+73e3a5c on main, full suite green
