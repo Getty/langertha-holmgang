@@ -1,0 +1,23 @@
+---
+block_reason: 'Grundsatzentscheidung des Maintainers (ADR 0007): fremde suite.pl weiter
+  als Code mit Modulvertrauen laden oder (Empfehlung) nur mit ausdrücklichem Opt-in'
+blocked: true
+class: standard
+created: 2026-12-15T01:35:09Z
+id: 120
+priority: high
+status: backlog
+tags:
+- security
+- dsl
+- decision
+title: 'Security: a foreign suite.pl runs as code with the API keys in reach (lint,
+  run, export-yaml)'
+updated: 2026-12-15T01:35:21Z
+---
+
+Audit 2026-12-15 (question: can an untrusted source make an API key go to a host it chooses?). Result for the declared surfaces: no. The target url comes only from --url (the operator); suite, case and variant files reach chat_f only through a fixed allowlist (max_tokens, temperature, seed, tools; variant settings are checked by Target::check_variant); the engine configuration of core is read from the user config directory (XDG), never from the working directory or a suite; image files and excerpt sources are confined to the suite directory by realpath (Structure::image_file, Excerpt::source); the sandbox container gets no host environment and no network; reports drop user info and credential query parameters from the url (t/report/build.t "credentials stay out").
+
+The one real exposure: a suite in the case DSL is a suite.pl that Loader runs as Perl "with the trust of an installed module" (ADR 0007, Loader POD). A cloned benchmark repository with a suite.pl therefore runs arbitrary code on holmgang lint, holmgang run and holmgang export-yaml, in the same process as the engine: it can read every *_API_KEY in %ENV and the user config, and send them anywhere. A format 2 suite (YAML) cannot.
+
+Options: (A) keep as decided in ADR 0007, document the risk prominently (README, holmgang POD): "a suite.pl is code; run only suites you trust". (B) opt-in: Loader refuses suite.pl unless the operator says so (--trust-code / HOLMGANG_TRUST_CODE=1, or the suite lies under a configured trusted root); format 2 stays open. (C) B plus isolation: load suite.pl in a child perl with an emptied environment (no *_API_KEY, no HOME) and take back the format 2 structure the DSL export already produces; still code execution, but the keys are out of reach. Recommendation (mine, not the maintainers): B now (small, clear, closes the key path for cloned repos), C later if DSL suites from third parties become common. Either needs an ADR 0007 amendment.
