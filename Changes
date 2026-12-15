@@ -133,6 +133,16 @@ Revision history for Langertha-Holmgang
     of a physical slot are NULL, a WAL difference to a NULL LSN is NULL,
     pg_stat_replication is empty while no slot is active, DROP REPLICATION
     SLOT is the syntax error of an SQL session, and psql takes -Atc
+  - PostgreSQL simulator: SELECT is analysed and typed like PostgreSQL 15 --
+    aggregates (count, sum, avg, max, min, string_agg, bool_and/or) and
+    common scalar functions, GROUP BY/HAVING/DISTINCT/OFFSET, * and % with
+    integer division, casts including numeric(p,s); errors carry LINE, caret
+    and HINT; an unknown function answers with its argument types, an
+    unmodelled built-in is a simulation gap instead of "does not exist"
+  - PostgreSQL simulator: pg_stat_replication shows one walsender per active
+    slot, pg_wal_lsn_diff computes from its arguments, pg_stat_wal_receiver,
+    pg_stat_archiver and pg_ls_waldir() answer; restart_lsn follows the
+    retained WAL
   - A wget that no observation matches is answered from the case's curl
     observation for the same request, in wget's words, when the document
     goes to standard output (wget -qO- URL). Before, such a call fell

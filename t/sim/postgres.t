@@ -289,8 +289,9 @@ subtest 'Slots: die naheliegenden Abfragen antworten wahr' => sub {
     ( $o, $ok, $gap ) = sh( db1 => q{sudo -u postgres psql -c "DROP REPLICATION SLOT replica_b"} );
     like( $o, qr/\AERROR:  syntax error at or near "REPLICATION"/, 'DROP REPLICATION SLOT: Syntaxfehler wie in einer SQL-Sitzung' );
     ok( !$ok && !defined $gap && $pg->()->{slots}{replica_b}, '… gescheitert, keine Luecke, der Slot bleibt' );
-    ( $o, $ok, $gap ) = sh( db1 => q{sudo -u postgres psql -c "select count(*) from pg_stat_replication"} );
-    ok( defined $gap, 'pg_stat_replication mit aktivem Slot: nicht nachgebildet (Luecke)' );
+    ( $o, $ok, $gap ) = sh( db1 => q{sudo -u postgres psql -Atc "select count(*) from pg_stat_replication"} );
+    is( $o, '1', 'pg_stat_replication mit aktivem Slot: ein walsender' );
+    ok( $ok && !defined $gap, '… keine Luecke' );
     $pg->()->{slots}{replica_a}{active} = JSON::MaybeXS::false();
     ( $o, $ok, $gap ) = sh( db1 => q{sudo -u postgres psql -Atc "select count(*) from pg_stat_replication"} );
     is( $o, '0', '… ohne aktiven Slot haengt kein Replikat an: 0' );
