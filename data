@@ -1,0 +1,30 @@
+---
+claimed_at: 2026-12-15T04:10:08Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T04:10:08Z
+created: 2026-12-15T03:38:45Z
+id: 125
+priority: medium
+started: 2026-12-15T03:47:26Z
+status: done
+tags:
+- simulator
+- bug
+title: 'Kubernetes simulator: single item -o json is a bare object, get nodes NAME
+  ignores the name, -o json on namespaces/nodes/events prints a table; diff hunks
+  always print ,1'
+updated: 2026-12-15T04:10:08Z
+---
+
+Bugs found while building the List output (follow-up of k109), each checked against kubectl v1.30.4 / GNU diffutils: (1) get KIND without a name and with only one item under -o json prints the bare object; real kubectl prints a List with one item. (2) a table request with several names, one of them missing, prints only the error; real kubectl prints the table of the found ones and the error after it. (3) get nodes NAME ignores the name and lists every node. (4) -o json on namespaces, nodes and events prints a table. (5) get pods NAME -l SELECTOR gives no error; real kubectl refuses a name together with a selector. (6) config use-context is not modelled (a gap would be right, check that it is one). (7) the Linux helper _diff_unified always prints the line counts (@@ -3,1 +3,1 @@); GNU diff leaves ,1 out (@@ -3 +3 @@) - this one hits diff -u and kubectl diff alike. Code: Sim/Linux/Kubernetes.pm, Sim/Linux.pm _diff_unified. Test idea: one deployment, get deploy -o json starts with "apiVersion": "v1", "items"; get nodes n2 prints only n2; diff -u of two files that differ in one line prints @@ -N +N @@.
+
+2026-12-15 03:58 Evidence: GNU diff (debian:stable-slim) prints @@ -1 +1 @@, @@ -0,0 +1 @@, @@ -1 +0,0 @@, @@ -7,3 +7,4 @@. kubectl v1.30.4 client-side (no cluster): get pods x -l a=b and get pods x y -l -> 'error: name cannot be provided when a selector is specified'; get pods/x -l and get pods,svc x -l -> 'error: selectors and the all flag cannot be used when passing resource/name arguments'; config use-context X -> 'Switched to context "X".' exit 0, unknown -> 'error: no context exists with the name: "X"' exit 1, no or two args -> usage on stdout plus 'error: Unexpected args: [..]' exit 1, alias 'use'. Points 1, 2 and 4 are argued from kubectl get.go (printGeneric: List unless a single item is implied; table: infos printed, aggregate error after) since they need a server.
+
+2026-12-15 03:58 Done in worktree branch k125-kube-bugs (from local main be1c03a), not committed. Red first: new t/sim/kube_fixes.t 60 of 86 assertions red, 3 new hunk assertions in t/sim/linux_server.t red; after the fix both green, prove -lr t/sim/ 66 files 2346 tests PASS. (1) _structured gives a List unless a name was given (create --dry-run -o yaml keeps the object). (2) table over several names or kinds: found ones, then NotFound errors, exit 1. (3) get nodes NAME filters, NotFound for a missing one. (4) namespaces, nodes, events in API form under -o json|yaml and get --raw (NodeList, EventList). (5) name plus -l/--field-selector errors checked once in kubectl() for get (replaces the two field-selector lines in _v_get). (6) config use-context|use modelled for contexts of the same cluster: sets context, the new context's namespace becomes default_namespace, the old one's is written into contexts; another cluster stays a gap. (7) _diff_unified hunk ranges like GNU diff; no existing assertion pinned ',1'. POD updated (default_namespace, nodes.roles documented).
+
+2026-12-15 03:58 Also found (pre-existing, not fixed): -o name prints the table for deployments, services, namespaces, nodes and most built-in kinds (only pods and the API-form kinds honour it); get KIND/a KIND/b as a table uses only the first argument (get deploy/api svc/nope exits 0); multi-kind tables add the kind prefix after the column widths, and multi-name tables format each name separately, so columns do not line up (kubectl aligns them); get nodes -o wide is the plain table (no gap); get events NAME ignores the name; the effective namespace ignores contexts.<current>.namespace (only default_namespace counts) although get-contexts shows it; config set-context --current --namespace stays a gap; List output lacks metadata.resourceVersion "" that kubectl prints for lists (to verify).
+
+2026-12-15 04:07 Commits 1d5d2a4, 5c32426 (rebased auf a6e7628); Vollsuite grün: Files=129, Tests=4348, PASS; übersprungen nur die drei Env-Dateien. Restfehler in k127. Wartet auf ff-Merge.
+
+2026-12-15 04:10 Commits 1d5d2a4, 5c32426 auf main (ff); Vollsuite grün 129/4348; Restfehler in k127
