@@ -403,8 +403,11 @@ subtest 'awk: Bedingungen und print' => sub {
     is( $awk->( '-F:', 'END {print NR, $1}' ), '4 mmeier', 'nur END: liest die Eingabe, letzter Satz bleibt' );
     # weiterhin nicht nachgebildet: Luecke statt leerer Werte
     ok( !defined $awk->( '-F:', '{print $1 > "/tmp/x"}' ), 'print > datei: Luecke' );
-    ok( !defined $awk->( '-F:', '{gsub(/o/, "0"); print}' ), 'gsub: Luecke' );
-    ok( !defined $awk->( '-F:', '{ while (n < 3) n++ }' ), 'while: Luecke' );
+    # gsub und while sind nachgebildet (Ausgabe wie mawk)
+    is( $awk->( '-F:', '{gsub(/o/, "0"); print}' ),
+        "r00t:x:0:0:r00t:/r00t:/bin/bash\n0ps:x:1000:1000::/h0me/0ps:/bin/bash\nn0b0dy:x:65534:65534::/n0nexistent:/usr/sbin/n0l0gin\nmmeier:x:1004:1004::/h0me/mmeier:/bin/bash",
+        'gsub' );
+    is( $awk->( '-F:', '{ while (n < 3) n++ }' ), '', 'while ohne Ausgabe' );
     # length und Rechnen
     is( $awk->( '-F:', 'NR==2 {print length($1), length}' ), '3 36', 'length(feld) und length ohne Argument' );
     is( $awk->( '-F:', 'length($1) > 4 {print $1}' ), 'nobody\nmmeier' =~ s/\\n/\n/r, 'length im Muster' );
@@ -428,10 +431,10 @@ subtest 'awk BEGIN als Rechner' => sub {
     like( $o, qr/division by zero/, 'Division durch 0: Fehler wie awk' );
     ok( !$ok, '... gescheitert' );
     is( ( $awk->('BEGIN { x = 5; x *= 2; print x }') )[0], '10', 'Zuweisung' );
-    # in der Shell: Luecke der Simulation, keine leere Ausgabe
+    # in der Shell: sprintf ist nachgebildet, keine Luecke
     fresh();
     my ( $so, $sok, $gap ) = sh(q{echo abc | awk '{print sprintf("%s", $1)}'});
-    ok( $gap, 'echo | awk sprintf: Luecke' );
+    ok( !$gap && $so eq 'abc', 'echo | awk sprintf' );
     is( scalar sh(q{echo 3 | awk '{print $1 * 1024, length($1)}'}), '3072 1', 'echo | awk mit Rechnen und length' );
 };
 

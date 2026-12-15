@@ -71,7 +71,13 @@ Revision history for Langertha-Holmgang
   - Shell filters: awk runs pattern/action blocks over several lines; LF and
     CRLF separate statements only where awk's grammar allows it (not after
     else, a comma, && or ||, an operator, or inside parentheses and
-    brackets)
+    brackets). The filter reads next, exit, break/continue, delete,
+    sub/gsub/split/index/match/sprintf, ?:, for (;;), while, do,
+    assignments as expressions (also $N and $0), range patterns (/a/,/b/
+    and /a/,0), RS="" paragraph mode, getline from the input, NR==FNR, FNR
+    and FILENAME over several files, and answers like mawk; redirections,
+    getline from a file or command, -f and gawk/mawk differences stay a
+    sim_gap
   - Postgres simulator: pg_replication_slots has all its known columns; a
     physical slot shows plugin, datoid and database as NULL, a logical one
     its plugin, datoid and database from the state

@@ -2637,11 +2637,12 @@ sub _command {
     # TZ=… wirkt auf date
     local $DATE_TZ = exists $env{TZ} ? ( $env{TZ} =~ s/\A://r ) : $DATE_TZ;
     # nach cd: relative Pfade (die es gibt oder die ein Muster sind) gelten im aktuellen Verzeichnis
+    my %typed;    # absoluter Pfad => wie genannt (FILENAME, Meldungen der Filter)
     if ( defined $CWD_DIR && $cmd !~ /\A(?:cd|tar|rsync|restic|echo|printf|basename|dirname|expr|test|\[|wc|ls|ln)\z/ ) {    # diese loesen selbst relativ auf bzw. geben nur Text aus
         @a = map {
             my $x = $_;
             $x !~ m{\A[-/]} && $x =~ m{\A[\w.@+][\w./@+*?\[\]!-]*\z}
-                && ( _file_entry( $dev, _absp($x) ) || _is_dir( $dev, _absp($x) ) ) ? _absp($x) : $x
+                && ( _file_entry( $dev, _absp($x) ) || _is_dir( $dev, _absp($x) ) ) ? do { $typed{ _absp($x) } //= $x; _absp($x) } : $x
         } @a;
     }
     if ( $cmd =~ /\A[A-Za-z_]\w*=/ ) {    # Zuweisung ohne Befehl: Shell-Variablen sind nicht nachgebildet
@@ -2754,7 +2755,7 @@ sub _command {
     if ( !$f && $FILTER{$cmd} ) {
         # Filter mit Datei-Argument: head -n 5 /etc/x, awk '{print $1}' datei, …
         # relative Dateinamen (ohne cd: unter /root) wie absolute
-        my %shown;
+        my %shown = %typed;
         @a = map { !m{\A[-/]} && m{\A[\w.@+][\w./@+-]*\z} && defined _file_text( $dev, _absp($_) ) ? do { $shown{ _absp($_) } = $_; _absp($_) } : $_ } @a;
         my @files = grep { m{\A/} && defined _file_text( $dev, $_ ) } @a;
         # Dateiargumente, die es nicht gibt: Meldung wie coreutils/mawk (Status 1), kein stdin
@@ -2763,6 +2764,8 @@ sub _command {
         for my $f (@files) { $miss{$f} = 'Permission denied' unless _read_ok( $dev, $f ) }
         my @rest  = grep { my $x = $_; !grep { $_ eq $x } @files } grep { !$miss{$_} } @a;
         @files = grep { !$miss{$_} } @files;
+        # die Dateien einzeln, wie genannt: awk zaehlt FNR je Datei und kennt FILENAME
+        my $inputs = { files => [ map { [ $shown{$_} // $_, _file_text( $dev, $_ ) ] } @files ] };
         my $miss_text = sub {
             my ($p) = @_;
             my $why = $miss{$p};
@@ -2775,7 +2778,7 @@ sub _command {
         if ( %miss && !( $cmd eq 'wc' && @files ) ) {
             my @err = map { $miss_text->($_) } grep { $miss{$_} } @a;
             return ( join( "\n", @err ), 0 ) unless @files;
-            my ($t) = Langertha::Holmgang::Shell::Filter::filter_output( join( '', map { _file_text( $dev, $_ ) } @files ), [ $cmd, @rest ] );
+            my ($t) = Langertha::Holmgang::Shell::Filter::filter_output( join( '', map { _file_text( $dev, $_ ) } @files ), [ $cmd, @rest ], $inputs );
             defined $t or do { push @GAPS, join( ' ', $cmd, @a ); return ( '', 0 ) };
             return ( join( "\n", grep {length} $t, @err ), 0 );
         }
@@ -2797,7 +2800,7 @@ sub _command {
                 %miss ? 0 : 1 );
         }
         my $text  = @files ? join( '', map { _file_text( $dev, $_ ) } @files ) : $stdin // '';
-        my ( $t, $k ) = Langertha::Holmgang::Shell::Filter::filter_output( $text, [ $cmd, @rest ] );
+        my ( $t, $k ) = Langertha::Holmgang::Shell::Filter::filter_output( $text, [ $cmd, @rest ], @files ? $inputs : () );
         $t .= " $files[0]" if defined $t && $cmd eq 'wc' && @files == 1;    # wc -c datei: "123 datei"
         return ( $t, $k ) if defined $t;
         return _real( $dev, $ctx, [ $cmd, @a ], $stdin );

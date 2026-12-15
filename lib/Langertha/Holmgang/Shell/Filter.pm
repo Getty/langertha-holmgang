@@ -57,45 +57,65 @@ sub _cut {
     return ( join( "\n", @out ), 1 );
 }
 
-# awk: die gaengigen Einzeiler — [-F sep] '[BEGIN {…}] [muster] { anweisungen } [END {…}]'
-# mit Rechnen (+ - * / %), Variablen und Feldern (Arrays a[k]), Zuweisungen (= += -= *= /=
-# %= ++ --), if/else, for (k in a), print/printf, length, int, substr, tolower, toupper;
-# was darueber hinausgeht (andere Funktionen, Umleitungen, getline), ist eine Luecke (undef)
-# statt einer stillen Leerstelle.
+# awk: die gaengigen Programme — [-F sep] [-v var=wert] '[BEGIN {…}] [muster[, muster]] { anweisungen } [END {…}]'
+# mit Rechnen (+ - * / %), Variablen, Feldern und Arrays, Zuweisungen als Ausdruck (= += -= *=
+# /= %= ++ --, auch an $N und $0), ?:, if/else, for (;;), for (k in a), while, do, break,
+# continue, next, exit, delete, getline [var] aus der Eingabe, Bereichsmustern, RS="" und
+# NR==FNR ueber mehrere Dateien; print/printf, length, int, substr, tolower, toupper, index,
+# split, sub, gsub, match, sprintf. Massstab ist mawk (awk auf Debian). Was darueber
+# hinausgeht (Umleitungen, getline aus Datei oder Befehl, andere Funktionen) oder wo GNU awk
+# und mawk verschieden antworten, ist eine Luecke (undef) statt einer stillen Leerstelle.
+my %AWK_ESC = ( n => "\n", t => "\t", r => "\r", '\\' => '\\', '"' => '"', a => "\a", b => "\b", f => "\f", v => "\x0b" );
+
+# Escapes in Texten und -v-Werten wie mawk: unbekannte behalten ihren Rueckstrich
+sub _awk_unescape {
+    my ($s) = @_;
+    $s =~ s/\\([0-7]{1,3}|.)/ $1 =~ m{\A[0-7]+\z} ? chr oct $1 : $AWK_ESC{$1} \/\/ "\\$1" /gse;
+    return $s;
+}
+
 sub _awk_newline_continues {
     my ( $left, $right ) = @_;
     return 1 unless $left && $right;
-    return 1 if $left->[0] eq 'name' && $left->[1] =~ /\A(?:else|if|for|BEGIN|END)\z/;
+    return 1 if $left->[0] eq 'name' && $left->[1] =~ /\A(?:else|if|for|do|BEGIN|END)\z/;
     return 1 if $left->[0] eq 'op' && $left->[1] =~ /\A(?:,|&&|\|\||\+|-|\*|\/|%|==|!=|<=|>=|<|>|~|!~|=|\+=|-=|\*=|\/=|%=|\$|\(|\[)\z/;
     return 1 if $right->[0] eq 'name' && $right->[1] eq 'else';
     return 1 if $right->[0] eq 'op' && $right->[1] =~ /\A(?:,|&&|\|\||\+|-|\*|\/|%|==|!=|<=|>=|<|>|~|!~|=|\+=|-=|\*=|\/=|%=|\(|\[|\{)\z/;
     return 0;
 }
 
+sub _awk_lines {
+    my ($text) = @_;
+    my @l = length $text ? split /\n/, $text, -1 : ();
+    pop @l if @l && $l[-1] eq '';
+    return \@l;
+}
+
 sub _awk {
-    my ( $lines, @a ) = @_;
-    my ( $sep, $prog, %var, %arr );
+    my ( $lines, $opt, @a ) = @_;
+    my ( $prog, %arr );
+    my %var = ( FS => ' ', OFS => ' ', ORS => "\n", RS => "\n", SUBSEP => "\034" );
     while (@a) {
         my $x = shift @a;
-        if    ( $x =~ /\A-F(.+)\z/s ) { $sep = $1 }
-        elsif ( $x eq '-F' )          { $sep = shift @a }
-        elsif ( $x eq '-v' )          { my ( $k, $v ) = ( shift(@a) // '' ) =~ /\A(\w+)=(.*)\z/s or return (undef); $var{$k} = $v }
+        if    ( $x =~ /\A-F(.+)\z/s ) { $var{FS} = $1 }
+        elsif ( $x eq '-F' )          { $var{FS} = shift(@a) // ' ' }
+        elsif ( $x eq '-v' )          { my ( $k, $v ) = ( shift(@a) // '' ) =~ /\A(\w+)=(.*)\z/s or return (undef); $var{$k} = _awk_unescape($v) }
+        elsif ( $x =~ /\A-f/ )        { return (undef) }    # Programm aus einer Datei: Luecke
         elsif ( !defined $prog )      { $prog = $x }
     }
     return ( 'usage: awk [-F fs][-v var=value][prog | -f progfile][file ...]', 0 ) unless defined $prog;
-    my $ofs = ' ';
-    # Tokens: Zahlen, Texte, /re/, $, Namen, Operatoren, { } ( ) ; ,
+    # Tokens: Zahlen, Texte, /re/, $, Namen, Operatoren, { } ( ) ; , ? :
     my @lex;
     my $s = $prog;
     my $prev = '';
     while ( length $s ) {
         if    ( $s =~ s/\A[^\S\r\n]+// ) { next }
         elsif ( $s =~ s/\A(?:\r?\n)+// ) { push @lex, [ 'nl', '' ]; next }
-        elsif ( $s =~ s/\A"((?:[^"\\]|\\.)*)"// ) { ( my $v = $1 ) =~ s/\\n/\n/g; $v =~ s/\\t/\t/g; $v =~ s/\\(.)/$1/g; push @lex, [ 'str', $v ] }
-        elsif ( $prev !~ /\A(?:num|str|name|\)|field)\z/ && $s =~ s{\A/((?:[^/\\]|\\.)*)/}{} ) { push @lex, [ 're', $1 ] }
-        elsif ( $s =~ s/\A(\d+(?:\.\d+)?)// ) { push @lex, [ 'num', $1 ] }
+        elsif ( $s =~ s/\A"((?:[^"\\]|\\.)*)"//s ) { push @lex, [ 'str', _awk_unescape($1) ] }
+        elsif ( $prev !~ /\A(?:num|str|name|\)|\]|field)\z/ && $s =~ s{\A/((?:[^/\\]|\\.)*)/}{} ) { push @lex, [ 're', $1 ] }
+        elsif ( $s =~ s/\A((?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)// ) { push @lex, [ 'num', $1 ] }
         elsif ( $s =~ s/\A([A-Za-z_]\w*)// ) { push @lex, [ 'name', $1 ] }
-        elsif ( $s =~ s/\A(\+\+|--|\+=|-=|\*=|\/=|%=|==|!=|<=|>=|!~|&&|\|\||[<>~!\$(){};,=+*\/%\[\]-])// ) { push @lex, [ 'op', $1 ] }
+        elsif ( $s =~ s/\A(\+\+|--|\+=|-=|\*=|\/=|%=|==|!=|<=|>=|!~|&&|\|\||[<>~!\$(){};,=+*\/%\[\]?:-])// ) { push @lex, [ 'op', $1 ] }
         else { return (undef) }
         $prev = $lex[-1][0] eq 'op' ? $lex[-1][1] : $lex[-1][0];
         $prev = 'field' if $lex[-1][0] eq 'num' && @lex > 1 && $lex[-2][0] eq 'op' && $lex[-2][1] eq '$';
@@ -107,7 +127,7 @@ sub _awk {
         if ( $tok->[0] eq 'nl' ) {
             next unless $blocks && !$round && !$square;
             next if _awk_newline_continues( $t[-1], $lex[ $n + 1 ] );
-            push @t, [ 'op', ';' ];
+            push @t, [ 'op', ';', 'nl' ];    # aus einem Zeilenwechsel
             next;
         }
         push @t, $tok;
@@ -119,10 +139,15 @@ sub _awk {
         $square++ if $tok->[1] eq '[';
         $square-- if $square && $tok->[1] eq ']';
     }
-    my $i = 0;
-    my $peek = sub { my $k = $t[$i]; $k && ( @_ ? $k->[0] eq 'op' && $k->[1] eq $_[0] : 1 ) };
-    my $take = sub { die "awk\n" unless $peek->(@_); $t[ $i++ ] };
-    my ( $or, $cmp, $prim, $concat, $sum );
+
+    # Zustand des Laufs: Ausgabe, aktueller Satz und seine Felder, Eingabe
+    my $out = '';
+    my $rec = '';
+    my @fld;
+    my ( $nr, $fnr, $fname, $stdin_name, $cur ) = ( 0, 0, '', 0, -1 );
+    my $gap = sub { die { ctl => 'gap' } };
+    my $steps = 0;
+    my $tick = sub { $gap->() if ++$steps > 200_000 };    # Endlosschleife: Luecke statt Haenger
     # Zahlwert wie awk (fuehrende Zahl, sonst 0) und Ausgabe einer Rechnung (OFMT %.6g)
     my $num = sub { ( $_[0] // '' ) =~ /\A\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)/ ? $1 + 0 : 0 };
     my $fmt = sub {    # %d nur, wo es den Wert traegt: mit 32-Bit-IV kippt es ab 2**31, dann %.0f
@@ -131,67 +156,308 @@ sub _awk {
         my $d = sprintf( '%d', $v );
         return $d == $v ? $d : sprintf( '%.0f', $v );
     };
-    # Werte: Zahl oder Text wie awk (strnum: Felder, die wie Zahlen aussehen)
-    $prim = sub {
-        my $k = $t[$i] or die "awk\n";
-        if ( $k->[0] eq 'op' && $k->[1] eq '(' ) { $i++; my $e = $or->(); $take->(')'); return $e }
-        if ( $k->[0] eq 'op' && $k->[1] eq '!' ) { $i++; my $e = $prim->(); return sub { $e->(@_) ? 0 : 1 } }
-        if ( $k->[0] eq 'op' && $k->[1] eq '-' ) { $i++; my $e = $prim->(); return sub { $fmt->( -$num->( $e->(@_) ) ) } }
-        if ( $k->[0] eq 'op' && $k->[1] eq '$' ) {
+    my $isnum = sub { defined $_[0] && $_[0] =~ /\A\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?\s*\z/ };
+    my $truth = sub { my ($v) = @_; !defined $v || !length $v ? 0 : $isnum->($v) ? ( $num->($v) != 0 ? 1 : 0 ) : 1 };
+    my %rxc;
+    my $rx = sub { my ($p) = @_; $rxc{$p} //= eval { qr/$p/s } // $gap->() };
+    my $para;    # RS="": Saetze durch Leerzeilen getrennt
+    my $splitf = sub {
+        my ( $str, $fs ) = @_;
+        return () unless length $str;
+        return split( ' ', $str ) if $fs eq ' ';
+        return split( //, $str ) if $fs eq '';
+        return split( /\Q$fs\E/, $str, -1 ) if length $fs == 1;
+        return split( $rx->($fs), $str, -1 );
+    };
+    my $resplit = sub {    # bei RS="" trennt gawk auch an Zeilenwechseln, mawk nicht: Luecke
+        $gap->() if $para && $rec =~ /\n/ && $var{FS} ne ' ' && $var{FS} ne "\n";
+        @fld = $splitf->( $rec, $var{FS} );
+    };
+    my $getf = sub { my $n = int $_[0]; $n == 0 ? $rec : $n < 0 ? '' : $fld[ $n - 1 ] // '' };
+    my $setf = sub {
+        my ( $n, $v ) = @_;
+        $n = int $n;
+        if ( $n == 0 ) { $rec = $v; $resplit->(); return }
+        $gap->() if $n < 0;
+        $fld[$_] //= '' for 0 .. $n - 1;
+        $fld[ $n - 1 ] = $v;
+        $rec = join $var{OFS}, @fld;
+    };
+    # Eingabe: die Dateien einzeln (FNR, FILENAME) oder stdin; Saetze erst beim ersten Lesen,
+    # nach dem RS, das dann gilt
+    my @in = $opt && $opt->{files} && @{ $opt->{files} } ? map { [ $_->[0], _awk_lines( $_->[1] ) ] } @{ $opt->{files} } : ( [ undef, $lines ] );
+    my ( @recs, $loaded, $ri );
+    my $next_rec = sub {
+        if ( !$loaded ) {
+            $loaded = 1;
+            $gap->() unless $var{RS} eq "\n" || $var{RS} eq '';
+            $para = $var{RS} eq '';
+            for my $k ( 0 .. $#in ) {
+                if ( !$para ) { push @recs, map { [ $k, $_ ] } @{ $in[$k][1] }; next }
+                my @p;
+                for my $l ( @{ $in[$k][1] }, '' ) {
+                    if ( $l ne '' ) { push @p, $l; next }
+                    push @recs, [ $k, join "\n", @p ] if @p;
+                    @p = ();
+                }
+            }
+            $ri = 0;
+        }
+        return unless $ri < @recs;
+        my ( $k, $text ) = @{ $recs[ $ri++ ] };
+        if ( $k != $cur ) { ( $cur, $fnr, $fname, $stdin_name ) = ( $k, 0, $in[$k][0] // '', !defined $in[$k][0] ) }
+        $nr++;
+        $fnr++;
+        return ( 1, $text );
+    };
+    my $setv = sub {
+        my ( $n, $v ) = @_;
+        $gap->() if $n eq 'RS' && $loaded && $v ne $var{RS};    # RS mitten im Lesen
+        $var{$n} = $v;
+    };
+
+    my $i = 0;
+    my $peek = sub { my $k = $t[$i]; $k && ( @_ ? $k->[0] eq 'op' && $k->[1] eq $_[0] : 1 ) };
+    my $kw   = sub { my $k = $t[$i]; $k && $k->[0] eq 'name' && $k->[1] eq $_[0] };
+    my $take = sub { die "awk\n" unless $peek->(@_); $t[ $i++ ] };
+    my $skipnl = sub { $i++ while $t[$i] && $t[$i][0] eq 'op' && $t[$i][1] eq ';' && $t[$i][2] };
+    # Uebersetzungszustand: print ohne >, in einer Schleife, in einer Regel (fuer next)
+    my ( $no_gt, $loops, $in_rule ) = ( 0, 0, 0 );
+    # Linke Seiten (Variable, a[k], $N) und nicht gesetzte Variablen, je Code
+    # (@keep haelt diese Codes am Leben: ihre Adresse ist der Schluessel)
+    # %sty: Codes, deren Wert ein Text ist (Literal, Verkettung, Textfunktion): wahr, wenn nicht leer,
+    # verglichen als Text
+    my ( %lv, %un, %reo, %sty, @keep );
+    my $test = sub { my ($c) = @_; $sty{"$c"} ? ( length $c->() ? 1 : 0 ) : $truth->( $c->() ) };
+    my $text = sub { my ($c) = @_; $sty{"$c"} = 1; push @keep, $c; $c };
+    my ( $expr, $tern, $or, $cmp, $atom, $prim, $concat, $sum );
+    my $fnargs = sub {    # ( a, b, … ): /re/ allein bleibt als Muster verwendbar
+        $take->('(');
+        my @p;
+        until ( $peek->(')') ) {
+            if ( $t[$i] && $t[$i][0] eq 're' && $t[ $i + 1 ] && $t[ $i + 1 ][0] eq 'op' && $t[ $i + 1 ][1] =~ /\A[,)]\z/ ) {
+                my $src = $t[ $i++ ][1];
+                my $re  = eval { qr/$src/s } // die "awk\n";
+                my $c   = sub { $rec =~ $re ? 1 : 0 };
+                $reo{"$c"} = $re;
+                push @keep, $c;
+                push @p, $c;
+            }
+            else { push @p, $expr->() }
+            last unless $peek->(',');
             $i++;
-            my $n = $t[$i] or die "awk\n";
-            if ( $n->[0] eq 'num' ) { $i++; my $f = $n->[1]; return sub { $f == 0 ? $_[0] : $_[1][ $f - 1 ] // '' } }
-            if ( $n->[0] eq 'name' && $n->[1] eq 'NF' ) { $i++; return sub { $_[1][-1] // '' } }
-            if ( $n->[0] eq 'op' && $n->[1] eq '(' ) { my $e = $prim->(); return sub { my $f = int $num->( $e->(@_) ); $f == 0 ? $_[0] : $f < 0 ? '' : $_[1][ $f - 1 ] // '' } }
+        }
+        $take->(')');
+        return @p;
+    };
+    my $reof = sub { my ($c) = @_; my $re = $reo{"$c"}; $re ? sub {$re} : sub { $rx->( $c->() ) } };
+    my $sprintf = sub {    # Umwandlungen wie awk: Zahl fuer %d/%f…, Zeichen fuer %c
+        my ( $f, @v ) = @_;
+        my $o = '';
+        while ( length $f ) {
+            if ( $f =~ s/\A([^%]+)// ) { $o .= $1; next }
+            if ( $f =~ s/\A%%// ) { $o .= '%'; next }
+            $f =~ s/\A%([-+ #0]*)(\*|\d+)?(?:\.(\*|\d*))?([diouxXeEfFgGcs])// or $gap->();
+            my ( $fl, $w, $p, $c ) = ( $1, $2, $3, $4 );
+            for ( $w, $p ) { next unless defined $_ && $_ eq '*'; $gap->() unless @v; $_ = int $num->( shift @v ) }
+            $gap->() unless @v;    # zu wenige Argumente: Laufzeitfehler bei mawk wie gawk
+            my $x = shift @v;
+            my $spec = '%' . $fl . ( $w // '' );
+            my $prec = defined $p ? ".$p" : '';
+            if ( $c eq 'c' ) {
+                if ( $isnum->($x) ) { my $n = int $num->($x); $gap->() if $n < 1 || $n > 255; $x = chr $n }
+                else { $gap->() unless length $x; $x = substr $x, 0, 1 }
+                $o .= sprintf $spec . $prec . 's', $x;
+            }
+            elsif ( $c eq 's' ) { $o .= sprintf $spec . $prec . 's', $x }
+            elsif ( $c =~ /[diouxX]/ ) {
+                my $n = int $num->($x);
+                my $d = $c eq 'i' ? 'd' : $c;
+                if ( $d eq 'd' && sprintf( '%d', $n ) != $n ) {    # 32-Bit-IV: %.0f traegt bis 2**53
+                    $gap->() if length $prec || abs $n >= 2**53;
+                    $o .= sprintf $spec . '.0f', $n;
+                }
+                else { $o .= sprintf $spec . $prec . $d, $n }
+            }
+            else { $o .= sprintf $spec . $prec . $c, $num->($x) }
+        }
+        return $o;
+    };
+    my $subst = sub {    # sub/gsub: & ist der Treffer, \& ein &, \\& ein \ und der Treffer
+        my ( $global, $re, $repl, $str ) = @_;
+        my $put = sub { my ($m) = @_; my $r = $repl; $r =~ s/(\\\\&|\\&|&)/ $1 eq '&' ? $m : $1 eq '\\&' ? '&' : "\\$m" /ge; $r };
+        my ( $o, $at, $n, $end, $len ) = ( '', 0, 0, -1, length $str );
+        while ( $at <= $len ) {
+            pos($str) = $at;
+            last unless $str =~ /$re/g;
+            my ( $ms, $me ) = ( $-[0], $+[0] );
+            if ( $ms == $me && $ms == $end ) {    # leerer Treffer direkt nach einem Treffer: weiter
+                last if $ms >= $len;
+                $o .= substr( $str, $at, $ms - $at + 1 );
+                $at = $ms + 1;
+                next;
+            }
+            $o .= substr( $str, $at, $ms - $at ) . $put->( substr( $str, $ms, $me - $ms ) );
+            $n++;
+            if ( $me == $ms ) { $o .= substr( $str, $ms, 1 ) if $ms < $len; $at = $ms + 1 }
+            else { $at = $end = $me }
+            last unless $global;
+        }
+        $o .= substr( $str, $at ) if $at <= $len;
+        return ( $n, $o );
+    };
+    my $lvalue = sub { my ($c) = @_; $lv{"$c"} // die "awk\n" };
+    my $recv = sub { ( sub {$rec}, sub { $rec = $_[0]; $resplit->() } ) };    # $0 als linke Seite
+
+    # Werte: Zahl oder Text wie awk (strnum: Felder, die wie Zahlen aussehen)
+    $atom = sub {
+        my $k = $t[$i] or die "awk\n";
+        if ( $k->[0] eq 'op' ) {
+            my $o = $k->[1];
+            $i++;
+            if ( $o eq '(' ) {
+                my $save = $no_gt;
+                $no_gt = 0;
+                my $e = $expr->();
+                $take->(')');
+                $no_gt = $save;
+                return $e;
+            }
+            if ( $o eq '!' ) { my $e = $prim->(); return sub { $test->( $e ) ? 0 : 1 } }
+            if ( $o eq '-' ) { my $e = $prim->(); return sub { $fmt->( -$num->( $e->() ) ) } }
+            if ( $o eq '+' ) { my $e = $prim->(); return sub { $fmt->( $num->( $e->() ) ) } }
+            if ( $o eq '++' || $o eq '--' ) {
+                my $b = $lvalue->( $atom->() );
+                my $d = $o eq '++' ? 1 : -1;
+                return sub { my ( $g, $st ) = $b->(); my $v = $fmt->( $num->( $g->() ) + $d ); $st->($v); $v };
+            }
+            if ( $o eq '$' ) {
+                my $n = $t[$i] or die "awk\n";
+                my $e;
+                if ( $n->[0] eq 'num' ) { $i++; my $f = $n->[1]; $e = sub {$f} }
+                elsif ( $n->[0] eq 'name' || $n->[0] eq 'op' && $n->[1] =~ /\A[(\$]\z/ ) { $e = $atom->() }
+                else { die "awk\n" }
+                my $c = sub { $getf->( $num->( $e->() ) ) };
+                $lv{"$c"} = sub { my $f = $num->( $e->() ); ( sub { $getf->($f) }, sub { $setf->( $f, $_[0] ) } ) };
+                push @keep, $c;
+                return $c;
+            }
             die "awk\n";
         }
         $i++;
-        return sub { $k->[1] } if $k->[0] eq 'num' || $k->[0] eq 'str';
-        if ( $k->[0] eq 're' ) { my $re = eval { qr/$k->[1]/ } // die "awk\n"; return sub { $_[0] =~ $re ? 1 : 0 } }
-        if ( $k->[0] eq 'name' ) {
-            my $n = $k->[1];
-            return sub { $_[2] } if $n eq 'NR' || $n eq 'FNR';
-            return sub { scalar @{ $_[1] } } if $n eq 'NF';
-            if ( $n eq 'length' ) {    # length, length(), length(ausdruck), length(array)
-                return sub { length $_[0] } unless $peek->('(');
-                $i++;
-                if ( $peek->(')') ) { $i++; return sub { length $_[0] } }
-                my $an = $t[$i][0] eq 'name' && $t[ $i + 1 ] && $t[ $i + 1 ][1] eq ')' ? $t[$i][1] : undef;
-                my $e = $or->();
-                $take->(')');
-                return sub { defined $an && $arr{$an} ? scalar keys %{ $arr{$an} } : length $e->(@_) };
-            }
-            if ( $n =~ /\A(?:int|tolower|toupper|substr)\z/ && $peek->('(') ) {
-                $i++;
-                my @p = ( $or->() );
-                while ( $peek->(',') ) { $i++; push @p, $or->() }
-                $take->(')');
-                return sub { int $num->( $p[0]->(@_) ) } if $n eq 'int' && @p == 1;
-                return sub { lc $p[0]->(@_) } if $n eq 'tolower' && @p == 1;
-                return sub { uc $p[0]->(@_) } if $n eq 'toupper' && @p == 1;
-                if ( $n eq 'substr' && ( @p == 2 || @p == 3 ) ) {
-                    return sub {
-                        my ( $str, $m ) = ( $p[0]->(@_) // '', int( $num->( $p[1]->(@_) ) + 0.5 ) );
-                        my $len = @p == 3 ? int( $num->( $p[2]->(@_) ) + 0.5 ) : length($str) + 1;
-                        my ( $from, $to ) = ( $m < 1 ? 1 : $m, $m + $len - 1 );    # wie POSIX awk: 1-basiert, gekappt
-                        $to = length $str if $to > length $str;
-                        return $to < $from ? '' : substr( $str, $from - 1, $to - $from + 1 );
-                    };
-                }
-                die "awk\n";
-            }
-            die "awk\n" if $peek->('(') || $n =~ /\A(?:getline|in|if|else|for|while|do|next|exit|function|return|delete|BEGIN|END)\z/;
-            if ( $peek->('[') ) {    # Array-Element
-                $i++;
-                my $ke = $or->();
-                $take->(']');
-                return sub { my $key = $ke->(@_); ( $arr{$n} || {} )->{$key} // '' };
-            }
-            return sub { $var{$n} // '' };    # nicht gesetzt: "" bzw. 0 wie awk
+        if ( $k->[0] eq 'num' ) { my $v = $fmt->( $k->[1] + 0 ); return sub {$v} }
+        if ( $k->[0] eq 'str' ) { my $v = $k->[1]; return $text->( sub {$v} ) }
+        if ( $k->[0] eq 're' ) { my $re = eval { qr/$k->[1]/s } // die "awk\n"; return sub { $rec =~ $re ? 1 : 0 } }
+        my $n = $k->[1];
+        die "awk\n" if $n =~ /\A(?:in|if|else|for|while|do|next|nextfile|exit|function|func|return|delete|break|continue|print|printf|BEGIN|END|BEGINFILE|ENDFILE|switch|case|default|ENVIRON|ARGV|ARGC|PROCINFO|CONVFMT|OFMT)\z/;
+        if ( $n eq 'getline' ) {    # getline [var] aus der Eingabe; < datei: Luecke
+            my $b;
+            $b = $lvalue->( $atom->() ) if $peek->('$') || $t[$i] && $t[$i][0] eq 'name' && $t[$i][1] !~ /\A(?:in|getline)\z/;
+            die "awk\n" if $peek->('<');
+            return sub {
+                my ( $got, $text ) = $next_rec->();
+                return 0 unless $got;
+                if   ($b) { ( $b->() )[1]->($text) }
+                else      { $rec = $text; $resplit->() }
+                return 1;
+            };
         }
-        die "awk\n";
+        if ( $n eq 'length' ) {    # length, length(), length(ausdruck), length(array)
+            return sub { length $rec } unless $peek->('(');
+            $i++;
+            if ( $peek->(')') ) { $i++; return sub { length $rec } }
+            my $an = $t[$i][0] eq 'name' && $t[ $i + 1 ] && $t[ $i + 1 ][1] eq ')' ? $t[$i][1] : undef;
+            my $e = $expr->();
+            $take->(')');
+            return sub { defined $an && $arr{$an} ? scalar keys %{ $arr{$an} } : length $e->() };
+        }
+        if ( $n eq 'split' && $peek->('(') ) {    # split(s, a [, sep])
+            $i++;
+            my $se = $expr->();
+            $take->(',');
+            my $an = $t[$i] && $t[$i][0] eq 'name' ? $t[ $i++ ][1] : die "awk\n";
+            my $sep;
+            if ( $peek->(',') ) {
+                $i++;
+                if ( $t[$i] && $t[$i][0] eq 're' ) { my $src = $t[ $i++ ][1]; my $re = eval { qr/$src/s } // die "awk\n"; $sep = sub {$re} }
+                else { my $e = $expr->(); $sep = sub { $e->() } }
+            }
+            $take->(')');
+            return sub {
+                my $str = $se->();
+                my $sp  = $sep ? $sep->() : $var{FS};
+                my @p   = ref $sp ? ( length $str ? split( $sp, $str, -1 ) : () ) : $splitf->( $str, $sp );
+                $arr{$an} = { map { ( $_ + 1 => $p[$_] ) } 0 .. $#p };
+                return scalar @p;
+            };
+        }
+        if ( $n =~ /\A(?:int|tolower|toupper|substr|index|match|sub|gsub|sprintf)\z/ && $peek->('(') ) {
+            my @p = $fnargs->();
+            return sub { int $num->( $p[0]->() ) } if $n eq 'int' && @p == 1;
+            return $text->( sub { lc $p[0]->() } ) if $n eq 'tolower' && @p == 1;
+            return $text->( sub { uc $p[0]->() } ) if $n eq 'toupper' && @p == 1;
+            if ( $n eq 'substr' && ( @p == 2 || @p == 3 ) ) {
+                return $text->( sub {
+                    my ( $str, $m ) = ( $p[0]->() // '', int( $num->( $p[1]->() ) + 0.5 ) );
+                    my $len = @p == 3 ? int( $num->( $p[2]->() ) + 0.5 ) : length($str) + 1;
+                    my ( $from, $to ) = ( $m < 1 ? 1 : $m, $m + $len - 1 );    # wie POSIX awk: 1-basiert, gekappt
+                    $to = length $str if $to > length $str;
+                    return $to < $from ? '' : substr( $str, $from - 1, $to - $from + 1 );
+                } );
+            }
+            return sub { index( $p[0]->(), $p[1]->() ) + 1 } if $n eq 'index' && @p == 2;
+            if ( $n eq 'match' && @p == 2 ) {
+                my $re = $reof->( $p[1] );
+                return sub {
+                    my $str = $p[0]->();
+                    my ( $st, $len ) = $str =~ $re->() ? ( $-[0] + 1, $+[0] - $-[0] ) : ( 0, -1 );
+                    @var{qw( RSTART RLENGTH )} = ( $st, $len );
+                    return $st;
+                };
+            }
+            if ( ( $n eq 'sub' || $n eq 'gsub' ) && ( @p == 2 || @p == 3 ) ) {
+                my $re = $reof->( $p[0] );
+                my $b = @p == 3 ? $lvalue->( $p[2] ) : $recv;
+                return sub {
+                    my ( $r, $repl ) = ( $re->(), $p[1]->() );
+                    my ( $g, $st ) = $b->();
+                    my ( $cnt, $new ) = $subst->( $n eq 'gsub', $r, $repl, $g->() );
+                    $st->($new) if $cnt;
+                    return $cnt;
+                };
+            }
+            return $text->( sub { $sprintf->( map { $_->() } @p ) } ) if $n eq 'sprintf' && @p;
+            die "awk\n";
+        }
+        die "awk\n" if $peek->('(');    # andere Funktionen: Luecke
+        return sub {$nr}  if $n eq 'NR';
+        return sub {$fnr} if $n eq 'FNR';
+        return sub { scalar @fld } if $n eq 'NF';
+        return sub { $gap->() if $stdin_name; $fname } if $n eq 'FILENAME';    # stdin: gawk "", mawk "-"
+        if ( $peek->('[') ) {    # Array-Element
+            $i++;
+            my $ke = $expr->();
+            $take->(']');
+            # ein Bezug legt das Element an wie in awk (k in a gilt danach), noch ohne Wert
+            my $c = sub { my $key = $ke->(); $arr{$n}{$key} = undef unless exists $arr{$n}{$key}; $arr{$n}{$key} // '' };
+            $lv{"$c"} = sub { my $key = $ke->(); ( sub { $arr{$n}{$key} // '' }, sub { $arr{$n}{$key} = $_[0] } ) };
+            $un{"$c"} = sub { !defined( ( $arr{$n} || {} )->{ $ke->() } ) };
+            push @keep, $c;
+            return $c;
+        }
+        my $c = sub { $var{$n} // '' };    # nicht gesetzt: "" bzw. 0 wie awk
+        $lv{"$c"} = sub { ( $c, sub { $setv->( $n, $_[0] ) } ) };
+        $un{"$c"} = sub { !exists $var{$n} };
+        push @keep, $c;
+        return $c;
     };
-    my $isnum = sub { defined $_[0] && $_[0] =~ /\A\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?\s*\z/ };
+    $prim = sub {    # $atom mit nachgestelltem ++/--
+        my $c = $atom->();
+        return $c unless ( $peek->('++') || $peek->('--') ) && $lv{"$c"};
+        my $b = $lv{"$c"};
+        my $d = $t[ $i++ ][1] eq '++' ? 1 : -1;
+        return sub { my ( $g, $st ) = $b->(); my $v = $fmt->( $num->( $g->() ) ); $st->( $fmt->( $v + $d ) ); $v };
+    };
     # Rechnen: * / % vor + -
     my $prod = sub {
         my $l = $prim->();
@@ -200,7 +466,7 @@ sub _awk {
             $i++;
             my ( $op, $a, $b ) = ( $k->[1], $l, $prim->() );
             $l = sub {
-                my ( $x, $y ) = ( $num->( $a->(@_) ), $num->( $b->(@_) ) );
+                my ( $x, $y ) = ( $num->( $a->() ), $num->( $b->() ) );
                 die "awk: cmd. line:1: fatal: division by zero attempted\n" if $op ne '*' && $y == 0;
                 $fmt->( $op eq '*' ? $x * $y : $op eq '/' ? $x / $y : $x - $y * int( $x / $y ) );
             };
@@ -213,7 +479,7 @@ sub _awk {
             last unless $k->[0] eq 'op' && $k->[1] =~ /\A[+-]\z/;
             $i++;
             my ( $op, $a, $b ) = ( $k->[1], $l, $prod->() );
-            $l = sub { my ( $x, $y ) = ( $num->( $a->(@_) ), $num->( $b->(@_) ) ); $fmt->( $op eq '+' ? $x + $y : $x - $y ) };
+            $l = sub { my ( $x, $y ) = ( $num->( $a->() ), $num->( $b->() ) ); $fmt->( $op eq '+' ? $x + $y : $x - $y ) };
         }
         return $l;
     };
@@ -221,57 +487,90 @@ sub _awk {
         my @e = ( $sum->() );
         while ( my $k = $t[$i] ) {
             last if $k->[0] eq 'op' && $k->[1] !~ /\A[\$(]\z/;
-            last if $k->[0] eq 'name' && $k->[1] =~ /\A(?:print|printf|in|if|else|for|while)\z/;
-            last if $k->[0] eq 'op' && $k->[1] =~ /\A(?:\+\+|--|\+=|-=|\*=|\/=|%=|=|\])\z/;
+            last if $k->[0] eq 'name' && $k->[1] =~ /\A(?:print|printf|in|if|else|for|while|do|getline|next|exit|delete|break|continue)\z/;
             push @e, $sum->();
         }
         return $e[0] if @e == 1;
-        return sub { my @x = @_; join '', map { $_->(@x) } @e };
+        return $text->( sub { join '', map { $_->() } @e } );
     };
     $cmp = sub {
         my $l = $concat->();
         if ( $t[$i] && $t[$i][0] eq 'name' && $t[$i][1] eq 'in' ) {    # (schluessel in array)
             $i++;
             my $an = ( $t[ $i++ ] // die "awk\n" )->[1];
-            return sub { exists( ( $arr{$an} || {} )->{ $l->(@_) } ) ? 1 : 0 };
+            return sub { exists( ( $arr{$an} || {} )->{ $l->() } ) ? 1 : 0 };
         }
         my $k = $t[$i];
-        return $l unless $k && $k->[0] eq 'op' && $k->[1] =~ /\A(?:==|!=|<=|>=|<|>|~|!~)\z/;
+        return $l unless $k && $k->[0] eq 'op' && $k->[1] =~ /\A(?:==|!=|<=|>=|<|>|~|!~)\z/ && !( $no_gt && $k->[1] eq '>' );
         my $op = $k->[1];
         $i++;
         if ( $op eq '~' || $op eq '!~' ) {
             my $r = $t[$i];
             my $re;
-            if ( $r && $r->[0] eq 're' ) { $i++; $re = eval { qr/$r->[1]/ } // die "awk\n" }
-            else { my $e = $concat->(); return sub { my $m = $l->(@_) =~ /${\ $e->(@_)}/ ? 1 : 0; $op eq '~' ? $m : 1 - $m } }
-            return sub { my $m = $l->(@_) =~ $re ? 1 : 0; $op eq '~' ? $m : 1 - $m };
+            if ( $r && $r->[0] eq 're' ) { $i++; $re = eval { qr/$r->[1]/s } // die "awk\n" }
+            else { my $e = $concat->(); return sub { my $m = $l->() =~ $rx->( $e->() ) ? 1 : 0; $op eq '~' ? $m : 1 - $m } }
+            return sub { my $m = $l->() =~ $re ? 1 : 0; $op eq '~' ? $m : 1 - $m };
         }
         my $rt = $concat->();
+        my ( $ul, $ur, $sl, $sr ) = ( $un{"$l"}, $un{"$rt"}, $sty{"$l"}, $sty{"$rt"} );    # nicht gesetzt: gleich 0 und ""
         return sub {
-            my ( $x, $y ) = ( $l->(@_), $rt->(@_) );
-            my $c = $isnum->($x) && $isnum->($y) ? ( $x <=> $y ) : ( "$x" cmp "$y" );
+            my ( $x, $y ) = ( $l->(), $rt->() );
+            my ( $nx, $ny ) = ( !$sl && ( $isnum->($x) || $ul && $ul->() ), !$sr && ( $isnum->($y) || $ur && $ur->() ) );
+            my $c = $nx && $ny ? ( $num->($x) <=> $num->($y) ) : ( "$x" cmp "$y" );
             ( $op eq '==' ? $c == 0 : $op eq '!=' ? $c != 0 : $op eq '<' ? $c < 0 : $op eq '<=' ? $c <= 0 : $op eq '>' ? $c > 0 : $c >= 0 ) ? 1 : 0;
         };
     };
     my $and = sub {
         my @e = ( $cmp->() );
         while ( $peek->('&&') ) { $i++; push @e, $cmp->() }
-        return @e == 1 ? $e[0] : sub { for my $f (@e) { return 0 unless $f->(@_) } 1 };
+        return @e == 1 ? $e[0] : sub { for my $f (@e) { return 0 unless $test->( $f ) } 1 };
     };
     $or = sub {
         my @e = ( $and->() );
         while ( $peek->('||') ) { $i++; push @e, $and->() }
-        return @e == 1 ? $e[0] : sub { for my $f (@e) { return 1 if $f->(@_) } 0 };
+        return @e == 1 ? $e[0] : sub { for my $f (@e) { return 1 if $test->( $f ) } 0 };
     };
-    # Anweisungen: print/printf, Zuweisungen (auch a[k], ++/--), if/else, for (k in a), { … };
-    # jede Anweisung ist ein Code, der ihre Ausgabe (Text) liefert
-    my $setv = sub {    # Wert setzen: Variable (FS/OFS wirken), Array-Element
-        my ( $n, $key, $v ) = @_;
-        if ( defined $key ) { $arr{$n}{$key} = $v; return }
-        $var{$n} = $v;
-        $sep = $v if $n eq 'FS';
-        $ofs = $v if $n eq 'OFS';
+    $tern = sub {
+        my $c = $or->();
+        return $c unless $peek->('?');
+        $i++;
+        my $y = $expr->();
+        $take->(':');
+        my $z = $tern->();
+        return sub { $test->( $c ) ? $y->() : $z->() };
     };
+    $expr = sub {    # Zuweisung: rechtsassoziativ, als Ausdruck mit dem neuen Wert
+        my $l = $tern->();
+        my $k = $t[$i];
+        return $l unless $k && $k->[0] eq 'op' && $k->[1] =~ /\A(?:=|\+=|-=|\*=|\/=|%=)\z/;
+        my $b  = $lvalue->($l);
+        my $op = $k->[1];
+        $i++;
+        my $r = $expr->();
+        return sub {
+            my ( $g, $st ) = $b->();
+            my $v = $r->();
+            if ( $op ne '=' ) {
+                my ( $x, $y ) = ( $num->( $g->() ), $num->($v) );
+                die "awk: cmd. line:1: fatal: division by zero attempted\n" if ( $op eq '/=' || $op eq '%=' ) && $y == 0;
+                $v = $fmt->( $op eq '+=' ? $x + $y : $op eq '-=' ? $x - $y : $op eq '*=' ? $x * $y : $op eq '/=' ? $x / $y : $x - $y * int( $x / $y ) );
+            }
+            $st->($v);
+            return $v;
+        };
+    };
+
+    # Anweisungen: jede ist ein Code, der in $out schreibt; next, exit, break und continue
+    # springen per die
+    my $loop = sub {    # ein Durchlauf des Rumpfs: '' / 'break' / 'continue'
+        my ($body) = @_;
+        $tick->();
+        return '' if eval { $body->(); 1 };
+        my $e = $@;
+        return $e->{ctl} if ref $e eq 'HASH' && $e->{ctl} =~ /\A(?:break|continue)\z/;
+        die $e;
+    };
+    my $simple_end = sub { die "awk\n" if $t[$i] && !$peek->(';') && !$peek->('}') && !$kw->('else') };    # print > datei, print | befehl …
     my ( $stmt, $block );
     $block = sub {
         my @st;
@@ -279,95 +578,126 @@ sub _awk {
             if ( $peek->(';') ) { $i++; next }
             push @st, $stmt->();
         }
-        return sub { my @x = @_; join '', map { $_->(@x) } @st };
+        return sub { $_->() for @st; return };
     };
+    my $body = sub { $skipnl->(); $loops++; my $b = $stmt->(); $loops--; $b };
     $stmt = sub {
         my $k = $t[$i] or die "awk\n";
+        if ( $peek->(';') ) { $i++; return sub {return} }
         if ( $peek->('{') ) { $i++; my $b = $block->(); $take->('}'); return $b }
-        if ( $k->[0] eq 'name' && $k->[1] eq 'if' ) {
+        my $w = $k->[0] eq 'name' ? $k->[1] : '';
+        if ( $w eq 'if' ) {
             $i++;
             $take->('(');
-            my $c = $or->();
+            my $c = $expr->();
             $take->(')');
-            $i++ while $peek->(';');
+            $skipnl->();
             my $then = $stmt->();
             my $save = $i;
             $i++ while $peek->(';');
             my $else;
-            if ( $t[$i] && $t[$i][0] eq 'name' && $t[$i][1] eq 'else' ) { $i++; $else = $stmt->() }
+            if ( $kw->('else') ) { $i++; $skipnl->(); $else = $stmt->() }
             else { $i = $save }
-            return sub { $c->(@_) ? $then->(@_) : $else ? $else->(@_) : '' };
+            return sub { $test->( $c ) ? $then->() : $else ? $else->() : (); return };
         }
-        if ( $k->[0] eq 'name' && $k->[1] eq 'for' && $t[ $i + 1 ] && $t[ $i + 1 ][1] eq '(' && $t[ $i + 3 ] && $t[ $i + 3 ][1] eq 'in' ) {
+        if ( $w eq 'for' && $t[ $i + 1 ] && $t[ $i + 1 ][1] eq '(' && $t[ $i + 2 ] && $t[ $i + 2 ][0] eq 'name'
+            && $t[ $i + 3 ] && $t[ $i + 3 ][0] eq 'name' && $t[ $i + 3 ][1] eq 'in' && $t[ $i + 5 ] && $t[ $i + 5 ][1] eq ')' ) {
             $i += 2;
             my $kv = $t[ $i++ ][1];
             $i++;
-            my $an = ( $t[ $i++ ] // die "awk\n" )->[1];
+            my $an = $t[ $i++ ][1];
             $take->(')');
-            $i++ while $peek->(';');
-            my $body = $stmt->();
+            my $each = $body->();
             return sub {
-                my @x = @_;
                 my @keys = keys %{ $arr{$an} || {} };
                 @keys = ( grep { !/\A-?\d+(?:\.\d+)?\z/ } @keys ) ? sort @keys : sort { $a <=> $b } @keys;
-                my $o = '';
-                for my $key (@keys) { $var{$kv} = $key; $o .= $body->(@x) }
-                return $o;
+                for my $key (@keys) {
+                    $setv->( $kv, $key );
+                    last if $loop->($each) eq 'break';
+                }
+                return;
             };
         }
-        if ( $k->[0] eq 'name' && $k->[1] =~ /\A(?:print|printf)\z/ ) {
+        if ( $w eq 'for' ) {    # for (anfang; bedingung; schritt)
+            $i++;
+            $take->('(');
+            my $init = $peek->(';') ? undef : $expr->();
+            $take->(';');
+            my $c = $peek->(';') ? undef : $expr->();
+            $take->(';');
+            my $step = $peek->(')') ? undef : $expr->();
+            $take->(')');
+            my $b = $body->();
+            return sub {
+                $init->() if $init;
+                while ( !$c || $test->( $c ) ) {
+                    last if $loop->($b) eq 'break';
+                    $step->() if $step;
+                }
+                return;
+            };
+        }
+        if ( $w eq 'while' ) {
+            $i++;
+            $take->('(');
+            my $c = $expr->();
+            $take->(')');
+            my $b = $body->();
+            return sub { while ( $test->( $c ) ) { last if $loop->($b) eq 'break' } return };
+        }
+        if ( $w eq 'do' ) {
+            $i++;
+            my $b = $body->();
+            $i++ while $peek->(';');
+            die "awk\n" unless $kw->('while');
+            $i++;
+            $take->('(');
+            my $c = $expr->();
+            $take->(')');
+            $simple_end->();
+            return sub { while (1) { last if $loop->($b) eq 'break'; last unless $test->( $c ) } return };
+        }
+        if ( $w eq 'print' || $w eq 'printf' ) {
             $i++;
             my @items;
             my $at = $i;
             if ( $peek->('(') ) {    # print( a, b ) / printf( fmt, … )
                 $i++;
-                my @p = eval { my @x = ( $or->() ); while ( $peek->(',') ) { $i++; push @x, $or->() } $take->(')'); @x };
+                my @p = eval { my @x = ( $expr->() ); while ( $peek->(',') ) { $i++; push @x, $expr->() } $take->(')'); @x };
                 if ( @p && ( !$t[$i] || $peek->(';') || $peek->('}') ) ) { @items = @p } else { $i = $at }
             }
             if ( !@items && $t[$i] && !$peek->(';') && !$peek->('}') ) {
-                push @items, $concat->();
-                while ( $peek->(',') ) { $i++; push @items, $concat->() }
+                $no_gt = 1;
+                push @items, $expr->();
+                while ( $peek->(',') ) { $i++; $no_gt = 1; push @items, $expr->() }
+                $no_gt = 0;
             }
-            die "awk\n" if $t[$i] && !$peek->(';') && !$peek->('}') && !( $t[$i][0] eq 'name' && $t[$i][1] eq 'else' );    # print > datei, print | befehl
-            my $how = $k->[1];
+            $simple_end->();
             return sub {
-                my @x = @_;
-                my @v = map { $_->(@x) } @items;
-                return sprintf( shift(@v) // '', @v ) if $how eq 'printf';
-                return @v ? join( $ofs, @v ) . "\n" : "$x[0]\n";
+                my @v = map { $_->() } @items;
+                $out .= $w eq 'printf' ? $sprintf->( shift(@v) // '', @v ) : @v ? join( $var{OFS}, @v ) . $var{ORS} : $rec . $var{ORS};
+                return;
             };
         }
-        # Zuweisung: [++|--]name[[k]] [= += -= *= /= %= ++ --] ausdruck
-        my $pre;
-        if ( $peek->('++') || $peek->('--') ) { $pre = $t[ $i++ ][1] }
-        my $n = $t[$i];
-        die "awk\n" unless $n && $n->[0] eq 'name' && $n->[1] !~ /\A(?:NR|NF|FNR|getline|next|exit|delete|while|do|function|return)\z/;
-        $i++;
-        my $ke;
-        if ( $peek->('[') ) { $i++; $ke = $or->(); $take->(']') }
-        my $name = $n->[1];
-        my $get = sub { my $key = shift; defined $key ? ( $arr{$name} || {} )->{$key} // '' : $var{$name} // '' };
-        if ($pre) { my $d = $pre eq '++' ? 1 : -1; return sub { my $key = $ke ? $ke->(@_) : undef; $setv->( $name, $key, $fmt->( $num->( $get->($key) ) + $d ) ); '' } }
-        my $op = $t[$i] && $t[$i][0] eq 'op' ? $t[$i][1] : '';
-        if ( $op eq '++' || $op eq '--' ) {
+        if ( $w eq 'next' ) { die "awk\n" unless $in_rule; $i++; $simple_end->(); return sub { die { ctl => 'next' } } }
+        if ( $w eq 'break' || $w eq 'continue' ) { die "awk\n" unless $loops; $i++; $simple_end->(); return sub { die { ctl => $w } } }
+        if ( $w eq 'exit' ) {
             $i++;
-            my $d = $op eq '++' ? 1 : -1;
-            return sub { my $key = $ke ? $ke->(@_) : undef; $setv->( $name, $key, $fmt->( $num->( $get->($key) ) + $d ) ); '' };
+            my $e = !$t[$i] || $peek->(';') || $peek->('}') ? undef : $expr->();
+            $simple_end->();
+            return sub { die { ctl => 'exit', code => $e ? int $num->( $e->() ) : undef } };
         }
-        die "awk\n" unless $op =~ /\A(?:=|\+=|-=|\*=|\/=|%=)\z/;
-        $i++;
-        my $e = $or->();
-        return sub {
-            my $key = $ke ? $ke->(@_) : undef;
-            my $v = $e->(@_);
-            if ( $op ne '=' ) {
-                my ( $x, $y ) = ( $num->( $get->($key) ), $num->($v) );
-                die "awk: cmd. line:1: fatal: division by zero attempted\n" if ( $op eq '/=' || $op eq '%=' ) && $y == 0;
-                $v = $fmt->( $op eq '+=' ? $x + $y : $op eq '-=' ? $x - $y : $op eq '*=' ? $x * $y : $op eq '/=' ? $x / $y : $x - $y * int( $x / $y ) );
-            }
-            $setv->( $name, $key, $v );
-            '';
-        };
+        if ( $w eq 'delete' ) {    # delete a[k] / delete a
+            $i++;
+            my $an = $t[$i] && $t[$i][0] eq 'name' ? $t[ $i++ ][1] : die "awk\n";
+            my $ke;
+            if ( $peek->('[') ) { $i++; $ke = $expr->(); $take->(']') }
+            $simple_end->();
+            return sub { $ke ? delete( ( $arr{$an} || {} )->{ $ke->() } ) : delete $arr{$an}; return };
+        }
+        my $e = $expr->();
+        $simple_end->();
+        return sub { $e->(); return };
     };
     my ( @rules, @begin, @end );
     my $ok = eval {
@@ -377,41 +707,70 @@ sub _awk {
                 my $which = $1;
                 $i++;
                 $take->('{');
+                $in_rule = 0;
                 my $b = $block->();
                 $take->('}');
                 push @{ $which eq 'BEGIN' ? \@begin : \@end }, $b;
                 next;
             }
-            my $pat = $peek->('{') ? undef : $or->();
+            my ( $pat, $pat2 ) = $peek->('{') ? () : ( $expr->() );
+            if ( $pat && $peek->(',') ) { $i++; $pat2 = $expr->() }    # Bereich: muster1, muster2
             my $act;
-            if ( $peek->('{') ) { $i++; $act = $block->(); $take->('}') }
-            push @rules, [ $pat, $act ];
+            if ( $peek->('{') ) { $i++; $in_rule = 1; $act = $block->(); $take->('}') }
+            push @rules, [ $pat, $act, $pat2, 0 ];
             $i++ while $peek->(';');
         }
         1;
     };
     return (undef) unless $ok;
-    my $out = '';
-    my $nr  = 0;
-    my ( $last, @lastf ) = ('');
+    my $code;
+    my $ctl = sub { my ($e) = @_; ref $e eq 'HASH' ? $e->{ctl} : '' };
+    my $special = sub {    # BEGIN/END: bis exit; 1, wenn exit kam
+        my ($b) = @_;
+        return 0 if eval { $b->(); 1 };
+        my $e = $@;
+        die $e unless $ctl->($e) eq 'exit';
+        $code = $e->{code} // $code;
+        return 1;
+    };
     my $run = eval {
-        $out .= join '', map { $_->( '', [], 0 ) } @begin;
-        for my $l ( @rules || @end ? @$lines : () ) {    # nur BEGIN: awk liest keine Eingabe
-            $nr++;
-            my @f = !defined $sep || $sep eq ' ' ? split( ' ', $l ) : length($sep) == 1 ? split( /\Q$sep\E/, $l, -1 ) : split( /$sep/, $l, -1 );
-            ( $last, @lastf ) = ( $l, @f );
-            for my $r (@rules) {
-                my ( $pat, $act ) = @$r;
-                next if $pat && !$pat->( $l, \@f, $nr );
-                $out .= $act ? $act->( $l, \@f, $nr ) : "$l\n";
+        my $exit;
+        for my $b (@begin) { $exit = $special->($b) and last }
+        if ( !$exit && ( @rules || @end ) ) {    # nur BEGIN: awk liest keine Eingabe
+            REC: while ( my ( $got, $text ) = $next_rec->() ) {
+                $rec = $text;
+                $resplit->();
+                for my $r (@rules) {
+                    my ( $pat, $act, $pat2 ) = @$r;
+                    next if eval {
+                        my $fire;
+                        if ( !$pat2 ) { $fire = !$pat || $test->( $pat ) }
+                        elsif ( $r->[3] ) { $fire = 1; $r->[3] = 0 if $test->( $pat2 ) }
+                        elsif ( $test->( $pat ) ) { $fire = 1; $r->[3] = $test->( $pat2 ) ? 0 : 1 }
+                        if ($fire) { $act ? $act->() : ( $out .= $rec . $var{ORS} ) }
+                        1;
+                    };
+                    my $e = $@;
+                    next REC if $ctl->($e) eq 'next';
+                    die $e unless $ctl->($e) eq 'exit';
+                    $code = $e->{code} // $code;
+                    last REC;
+                }
             }
         }
-        $out .= join '', map { $_->( $last, \@lastf, $nr ) } @end;    # END: der letzte Satz und NR bleiben
+        for my $b (@end) { last if $special->($b) }    # END: der letzte Satz und NR bleiben
         1;
     };
-    if ( !$run ) { ( my $e = $@ ) =~ s/\s+\z//; return ( $out . $e, 0 ) }
+    if ( !$run ) {
+        my $e = $@;
+        return (undef) if ref $e;    # Luecke
+        $e =~ s/\s+\z//;
+        return ( $out . $e, 0 );
+    }
+    $code //= 0;
+    return (undef) unless $code == 0 || $code == 1;    # anderer Exit-Status: traegt der Filter nicht
     $out =~ s/\n\z//;
-    return ( $out, 1 );
+    return ( $out, $code ? 0 : 1 );
 }
 
 # tr [-c|-C] [-d] [-s] SATZ1 [SATZ2] wie GNU tr: Escapes, Bereiche a-z, Klassen
@@ -494,23 +853,44 @@ sub _tr {
 =func filter_output
 
   my $text = filter_output( $text, [ 'grep', '-i', 'wg0' ] );
+  my $text = filter_output( $all, [ 'awk', 'NR==FNR{…}', '/a', '/b' ],
+      { files => [ [ '/a', $text_a ], [ '/b', $text_b ] ] } );
 
 Applies a filter command of a pipe: C<grep> (C<-i>, C<-v>, C<-E>, C<-F>,
 C<-w>, C<-c>), C<head>/C<tail> (C<-n N>, C<-N>, C<-n -N>, C<-n +N>, C<-c N>), C<wc>
 (C<-l>/C<-w>/C<-m>/C<-c>, combined), C<sort> (C<-n>,
-C<-r>, C<-u>), C<uniq> (C<-c>, C<-d>, C<-u>), C<cut> (C<-d>, C<-f>, C<-c>), C<awk> (a small part: C<-F>, C<-v>,
-C<BEGIN { FS/OFS = "…" }> or C<BEGIN { print … }>, patterns with C<== != E<lt> E<lt>= E<gt> E<gt>=> (number or string like awk),
-C<~>/C<!~> with C</re/>, C<&&>, C<||>, C<!>, parentheses, C<NR>, C<NF>, C<$N>, C<$NF>, arithmetic
-C<+ - * / %>, C<length>, C<int>, C<substr>, C<tolower>, C<toupper>; variables and arrays
-(C<a[k]>, C<k in a>), assignments C<= += -= *= /= %= ++ -->, C<if/else>, C<for (k in a)>,
-C<END>; actions C<print> with fields, literals and concatenation, comma as OFS, C<printf>;
-unquoted LF or CRLF inside action blocks separates statements only where the grammar permits
-(it is whitespace after C<else>, a comma, C<&&>/C<||>, other operators, or inside
-parentheses/brackets, and before C<else> or an opening block); other functions,
-C<while>, C<?:>, redirections and C<getline> are a gap),
+C<-r>, C<-u>), C<uniq> (C<-c>, C<-d>, C<-u>), C<cut> (C<-d>, C<-f>, C<-c>), C<awk>,
 C<tr> (ranges, classes, C<-c>/C<-d>/C<-s>), C<fold> (C<-w N>, C<-s>), C<cat>.
 Returns C<( $text, $ok )>, or C<( undef )> when the
 command (or this program of it) is not modelled here.
+
+The optional third argument names the input files of the command, each as
+C<[ name, text ]> in command-line order; C<awk> reads them one by one (C<FNR>,
+C<FILENAME>, C<NR==FNR>), the other filters ignore it and read C<$text>.
+
+C<awk> answers like mawk, the awk of Debian: C<-F>, C<-v>; C<BEGIN>, C<END>, patterns
+and range patterns (C</a/,/b/>, C</a/,0>); expressions with C<== != E<lt> E<lt>= E<gt> E<gt>=>
+(number or string like awk; an unset variable equals both C<0> and C<"">), C<~>/C<!~> with
+C</re/> or a string, C<&&>, C<||>, C<!>, C<?:>, C<in>, concatenation, arithmetic
+C<+ - * / %>; C<NR>, C<NF>, C<FNR>, C<FILENAME>, C<FS>, C<OFS>, C<ORS>, C<RS>, C<RSTART>,
+C<RLENGTH>, C<SUBSEP>, C<$N>, C<$expr>; variables and arrays (C<a[k]>, C<k in a>); assignments
+as expressions C<= += -= *= /= %= ++ -->, also to C<$N> and C<$0> (rebuilt with OFS or
+split again); statements C<if/else>, C<for (;;)>, C<for (k in a)> (keys in sorted order),
+C<while>, C<do … while>, C<break>, C<continue>, C<next>, C<exit [0|1]>, C<delete a[k]>,
+C<delete a>, C<getline> and C<getline var> from the input, C<print> (comma as OFS),
+C<printf>; functions C<length>, C<int>, C<substr>, C<tolower>, C<toupper>, C<index>,
+C<split>, C<sub>, C<gsub> (C<&>, C<\&>, C<\\&> as in POSIX), C<match>, C<sprintf>; C<RS="">
+(paragraph mode). Unquoted LF or CRLF inside action blocks separates statements only where
+the grammar permits (it is whitespace after C<else>, C<do>, a comma, C<&&>/C<||>, other
+operators, or inside parentheses/brackets, and before C<else> or an opening block).
+
+A gap (C<undef>) for the rest: redirections (C<E<gt>>, C<E<gt>E<gt>>, C<|>),
+C<getline E<lt> file>, C<cmd | getline>, C<-f progfile>, other functions (C<system>,
+C<close>, C<rand>, user functions …), C<ENVIRON>/C<ARGV>, multi-dimensional subscripts, an
+exit status other than 0 and 1, C<RS> other than newline or C<"">, a loop past 200000
+rounds, a C<printf> short of arguments; and where GNU awk and mawk answer differently:
+C<FILENAME> on standard input, C<RS=""> with an C<FS> other than blank or newline on a
+record of several lines.
 
 =cut
 
@@ -528,7 +908,7 @@ sub _bre {
 }
 
 sub filter_output {
-    my ( $text, $argv ) = @_;
+    my ( $text, $argv, $opt ) = @_;
     my ( $cmd, @a ) = @$argv;
     my @lines = length $text ? split /\n/, $text, -1 : ();
     pop @lines if @lines && $lines[-1] eq '';
@@ -627,7 +1007,7 @@ sub filter_output {
         return ( join( "\n", map { $o{c} ? sprintf( '%7d %s', $_->[1], $_->[0] ) : $_->[0] } @u ), 1 );
     }
     return _cut( \@lines, @a ) if $cmd eq 'cut';
-    return _awk( \@lines, @a ) if $cmd eq 'awk';
+    return _awk( \@lines, $opt, @a ) if $cmd eq 'awk';
     return _tr( join( "\n", @lines ), @a ) if $cmd eq 'tr';
     if ( $cmd eq 'fold' ) {    # fold [-b] [-s] [-w N]: Zeilen auf N Zeichen umbrechen
         my ( $w, $sp ) = ( 80, 0 );

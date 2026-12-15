@@ -469,7 +469,7 @@ subtest 'awk: Variablen, END, printf, Arrays' => sub {
     is( $awk->( "web1 500\nweb2 200\nweb1 502\nweb1 200", '$2 >= 500 { c[$1]++ } END { for (h in c) print h, c[h] }' ), 'web1 2', 'Array, for (k in a)' );
     is( $awk->( "a 1\nb 2\na 3", '{ s[$1] += $2 } END { for (k in s) printf "%s=%d\n", k, s[k] }' ), "a=4\nb=2", 'Summe je Schluessel' );
     is( $awk->( "x\ny", 'BEGIN { n = 0 } { n = n + 1 } END { print "Zeilen: " n }' ), 'Zeilen: 2', 'Zuweisung und Verkettung' );
-    is( $awk->( "5\n7", '{ m = ($1 > m) ? $1 : m }' ) // 'LUECKE', 'LUECKE', '?: ist (noch) eine Luecke' );
+    is( $awk->( "5\n7", '{ m = ($1 > m) ? $1 : m }' ) // 'LUECKE', '', '?: ist nachgebildet (ohne print keine Ausgabe)' );
     is( $awk->( "a\nb", 'END { print NR " Zeilen" }' ), '2 Zeilen', 'nur END' );
     is( $awk->( "3.7", '{ print int($1), length($1) }' ), '3 3', 'int, length' );
     is( $awk->( "k v", '("k" in seen) { print "nie" } { seen[$1] = 1 } END { if ("k" in seen) print "da" }' ), 'da', 'in' );
