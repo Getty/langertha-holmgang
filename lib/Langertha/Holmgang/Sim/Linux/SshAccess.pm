@@ -5,6 +5,7 @@ use strict;
 use warnings;
 use utf8;
 
+use POSIX ();
 use Langertha::Holmgang::Sim::Linux::Nft ();
 
 our $VERSION = '0.003';
@@ -417,20 +418,22 @@ sub check {
 
   my @lines = journal( $dev, $host );
 
-Lines of sshd for the login attempts C<ssh_tries> (with timestamp), checked
-against the current state.
+Lines of sshd for the login attempts C<ssh_tries>, checked against the current
+state: one a minute, the last in the minute before the device's clock.
 
 =cut
 
 sub journal {
     my ( $dev, $host ) = @_;
     $host //= $dev->{hostname} // 'localhost';
+    my @tries = @{ $dev->{ssh_tries} || [] };
+    my $now = Langertha::Holmgang::Sim::Linux::_dev_now($dev);
+    $now -= $now % 60;
     my @l;
-    my $min = 10;
-    for my $t ( @{ $dev->{ssh_tries} || [] } ) {
-        my ( $ok, undef, @log ) = check( $dev, $t, $host );
-        push @l, map { sprintf( 'Oct 24 07:%02d:%02d %s sshd[%d]: %s', $min, 11, $host, 3100 + $min, $_ ) } @log;
-        $min++;
+    for my $i ( 0 .. $#tries ) {
+        my ( $ok, undef, @log ) = check( $dev, $tries[$i], $host );
+        my $stamp = POSIX::strftime( '%b %d %H:%M:%S', Langertha::Holmgang::Sim::Linux::_local_tm( $now - 60 * ( @tries - $i ) + 11 ) );
+        push @l, map { sprintf( '%s %s sshd[%d]: %s', $stamp, $host, 3110 + $i, $_ ) } @log;
     }
     return @l;
 }

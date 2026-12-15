@@ -191,8 +191,12 @@ reloads a running service with C<ExecReload> (like systemd).
 B<A start is visible>: every start and restart of a service
 assigns a new main PID (the PID of its start messages in the journal, under
 C<services.E<lt>serviceE<gt>._pid>) and sets the start time to the time of the
-journal line "Started" (C<_since>, the device's clock C<clock>); C<reload> leaves both
-as they are. Without a start in the simulator the service's C<since> in the state applies
+journal line "Started" (C<_since>, the device's clock); C<reload> leaves both
+as they are. B<The device's clock> is one for everything — C<date>, C<timedatectl>, new
+journal lines, C<systemctl status|show>, C<list-timers>, C<ps>, C<who>, the login attempts
+and the runs of oneshot services: C<clock> (C<"Oct 24 09:12">, year 2026, the device's
+local time with CEST in summer and CET in winter, or the fixed offset C<tz: "+01:00">),
+else C<pki.now>, else the time of the simulation (Tue 2026-10-20 14:00 CEST). Without a start in the simulator the service's C<since> in the state applies
 (C<"Thu 2026-10-29 06:10:12 CET">), else Tue 2026-10-20 09:00:00 CEST. From this
 C<systemctl status> ("since …; 4h 47min ago", measured against the device's
 clock), C<systemctl show> (C<MainPID>, C<ExecMainPID>, C<ExecMainStartTimestamp>,
@@ -295,15 +299,21 @@ C<sudo -u>, C<su [-] user -c '…'>, C<runuser -u>), C<pg_lsclusters>,
 C<pg_ctlcluster VER NAME start|stop|restart|reload|status>; start, restart and
 C<reload> of the cluster act as in Debian.
 
-Start, restart and stop write lines to the journal (time from the device's
-C<clock>, e.g. C<"Oct 24 09:12">), plus the service's start messages C<start_log> (on
-C<reload>: C<reload_log>)
+Start, restart and stop write lines to the journal (at the device's clock), plus the
+service's start messages C<start_log> (on C<reload>: C<reload_log>, with the main PID)
 (a list of Kolon templates over C<$state>); they are under the service's C<_log> —
 keys with C<_> are runtime traces and do not count in "nothing else changed".
+A oneshot run writes "Starting", its output, C<run_journal>, "Deactivated successfully."
+and "Finished" at the clock; C<runs> from the state stand one minute apart before it.
+A failed service has failed at the clock, or at its last journal line. A
+configuration check that fails at start or reload (nginx) is logged once, at the clock;
+it is no state of the service. C<wg-quick@wgN> logs "Starting", the steps of wg-quick and
+"Finished" and takes its start time from them.
 At start systemd creates C<RuntimeDirectory=> (F</run>), C<StateDirectory=>,
 C<LogsDirectory=> and C<CacheDirectory=> of the loaded unit for C<User>/C<Group>;
 the running service creates its C<runtime_files> (socket, PID file: C<path>,
-C<owner>, C<group>, C<mode>, C<type: socket>) when the directory exists.
+C<owner>, C<group>, C<mode>, C<type: socket>) when the directory exists — a PID file
+holds the main PID; on stop and on a signal other than C<KILL> they are removed.
 
 B<Timers and logs>: units are named with their suffix
 (C<backup.timer>; without a suffix C<.service> is meant). A new unit file
@@ -2093,11 +2103,12 @@ sub _script {
     return _run_shell( $dev, $text, $ctx, arg0 => $arg0, args => \@args );
 }
 
-# who: die eigene Sitzung (ssh_login des Geraets)
+# who: die eigene Sitzung (ssh_login des Geraets), angemeldet acht Minuten vor der Uhr
 sub _who_cmd {
     my ($dev) = @_;
     my $l = $dev->{ssh_login} || {};
-    return ( sprintf( '%-8s pts/0        2026-10-21 11:52 (%s)', $l->{user} // 'root', $l->{from} // '10.1.0.50' ), 1 );
+    my $at = POSIX::strftime( '%Y-%m-%d %H:%M', _local_tm( _dev_now($dev) - 480 ) );
+    return ( sprintf( '%-8s pts/0        %s (%s)', $l->{user} // 'root', $at, $l->{from} // '10.1.0.50' ), 1 );
 }
 
 sub _ssh_access { return _part('SshAccess') }
@@ -2657,7 +2668,7 @@ sub _real {
     my $host = ( $ctx || $CTX || {} )->{host};
     my ( $r, $why ) = $sandbox->run(
         argv => \@a, files => $files, dirs => $dirs, stdin => $stdin, cwd => $CWD_DIR // '/root',
-        env => { %{ $SHENV || {} } }, now => _pki_now($dev) // _sim_now(), tz => $DATE_TZ // $dev->{timezone} // 'Europe/Berlin',
+        env => { %{ $SHENV || {} } }, now => _dev_now($dev), tz => $DATE_TZ // $dev->{timezone} // 'Europe/Berlin',
         host => $dev->{hostname} // $host // 'localhost',
     );
     unless ($r) {    # versucht und nicht brauchbar: die Luecke nennt den Grund
@@ -2888,7 +2899,7 @@ sub _command {
     return ( $out // '', $ok );
 }
 
-# date: Uhr des Geraets (clock), sonst die Simulationszeit (_sim_now); -d ZEIT; Zone aus TZ=
+# date: Uhr des Geraets (_dev_now); -d ZEIT; Zone aus TZ=
 # (Vorgabe timezone des Geraets bzw. Europe/Berlin). -u zeigt UTC; -d liest auch dann Ortszeit.
 sub _date {
     my ( $dev, $av ) = @_;
@@ -2907,7 +2918,7 @@ sub _date {
         elsif ( $x eq '-R' || $x eq '--rfc-email' )                    { $fmt = '%a, %d %b %Y %H:%M:%S %z' }
         else { push @GAPS, join( ' ', 'date', @$av ); return ( '', 0 ) }    # -s, -r …
     }
-    my $now = defined $dev->{clock} ? do { _part('Monitoring'); Langertha::Holmgang::Sim::Linux::Monitoring::now_epoch($dev) } : _pki_now($dev) // ( %{ $dev->{wg} || {} } ? $Langertha::Holmgang::Sim::Linux::NOW : _sim_now() );    # WireGuard: Zeit der Handshakes
+    my $now = _dev_now($dev);
     my $zone = $Langertha::Holmgang::Sim::Linux::Calendar::ZONE{$tz} or return ( POSIX::strftime( '%a %b %e %H:%M:%S UTC %Y', gmtime $now ), 1 );    # unbekannte TZ: UTC wie glibc
     my $t = $now;
     if ( defined $when ) {
@@ -5464,12 +5475,23 @@ sub _svc_since {
     return _parse_stamp( $svc->{since} );
 }
 
-# Jetzt auf dem Geraet (Epoche): seine Uhr (clock), sonst die der Simulation
+# Jetzt auf dem Geraet (Epoche) — die eine Uhr fuer date, systemctl, ps, Timer und neue
+# Journalzeilen: seine Uhr (clock), sonst pki.now der Umgebung, bei WireGuard die Zeit der
+# Handshakes, sonst die der Simulation
 sub _dev_now {
     my ($dev) = @_;
-    return _sim_now() unless defined $dev->{clock};
-    _part('Monitoring');
-    return Langertha::Holmgang::Sim::Linux::Monitoring::now_epoch($dev);
+    return _clock_epoch($dev) if defined $dev->{clock};
+    return _pki_now($dev) // ( ref $dev->{wg} eq 'HASH' && %{ $dev->{wg} } ? $NOW : _sim_now() );
+}
+
+# clock ("Oct 24 09:12", Jahr 2026) als Epoche: Ortszeit des Geraets mit Sommer- und
+# Winterzeit, mit tz ("+01:00") ein fester Versatz
+sub _clock_epoch {
+    my ($dev) = @_;
+    my ( $mon, $day, $h, $mi ) = $dev->{clock} =~ /\A(\w{3})\s+(\d+)\s+(\d+):(\d+)/;
+    my $lt = Time::Local::timegm( 0, $mi // 0, $h // 0, $day // 1, $MON{ $mon // '' } // 9, 2026 );
+    if ( my ( $sg, $th, $tm ) = ( $dev->{tz} // '' ) =~ /\A([+-])(\d\d):?(\d\d)\z/ ) { return $lt - ( $sg eq '-' ? -1 : 1 ) * ( $th * 3600 + $tm * 60 ) }
+    return $lt - Langertha::Holmgang::Sim::Linux::Calendar::offset( $lt - 3600 );
 }
 
 # "5h ago" wie systemd; ein Start in derselben Minute wie die Uhr ist "1s ago"
@@ -5719,12 +5741,19 @@ sub _ps_start {
 sub _signal {
     my ( $dev, $unit, $sig ) = @_;
     my $svc = $dev->{services}{$unit} or return;
-    if ( $sig eq 'HUP' ) { _restart_effect( $dev, $unit, 'reload' ); return }
+    if ( $sig eq 'HUP' ) {    # an systemd vorbei: nur der Dienst selbst schreibt ins Journal
+        _restart_effect( $dev, $unit, 'reload' );
+        $svc = $dev->{services}{$unit} || $svc;
+        my $pid = _main_pid( $dev, $unit );
+        _log( $dev, $unit, $svc, map { _daemon_prog( $svc, $unit ) . "[$pid]: $_" } _daemon_lines( $dev, $unit, 'reload' ) ) if $svc->{active};
+        return;
+    }
     return unless $svc->{active};
     $svc->{restarts} = ( $svc->{restarts} // 0 ) + 1;
     $svc->{active} = JSON::MaybeXS::false();
     $svc->{failed} = JSON::MaybeXS::true() if $sig eq 'KILL' && !$svc->{failed};
     $dev->{deleted_open} = [ grep { ( $_->{by} // '' ) ne $unit } @{ $dev->{deleted_open} } ] if $dev->{deleted_open};
+    _runtime_files( $dev, $unit, $svc, 0 ) unless $sig eq 'KILL';    # KILL: der Prozess raeumt nicht mehr auf
     # Restart= der geladenen Unit: systemd startet den Dienst neu — always immer, on-failure,
     # on-abnormal und on-abort nach einem unsauberen Signal (nicht TERM, INT, HUP, PIPE),
     # on-success nach einem sauberen
@@ -8729,12 +8758,9 @@ sub _systemd_start {
             "See \"systemctl status $u\" and \"journalctl -xeu $u\" for details." ), 0 );
     }
     if ( defined $svc->{run} ) {    # Type=oneshot: der Befehl laeuft beim Start, danach ist der Dienst inaktiv
-        $svc->{runs} = ( $svc->{runs} // 0 ) + 1;
         local $CWD_DIR = '/';
         my ( $o, $k ) = __PACKAGE__->_run_inner( $dev, $svc->{run}, $CTX || { state => {} } );
-        my $h = $dev->{hostname} // 'localhost';
-        push @{ $svc->{journal} }, ( map {"Oct 20 12:00:00 $h $n\[3001\]: $_"} grep {length} split /\n/, $o // '' ),
-            $k ? "Oct 20 12:00:00 $h systemd[1]: $u: Deactivated successfully." : "Oct 20 12:00:00 $h systemd[1]: $u: Main process exited, code=exited, status=1/FAILURE";
+        _log_run( $dev, $n, $svc, $k, 1, $o // '' );
         $svc->{active} = JSON::MaybeXS::false() if $svc->{active};
         if ($k) { $svc->{failed} = JSON::MaybeXS::false() if $svc->{failed}; return ( join( "\n", @warn ), 1 ) }
         $svc->{failed} = JSON::MaybeXS::true() unless $svc->{failed};
@@ -8762,12 +8788,9 @@ sub _systemd_start {
                 last unless $k;
             }
         }
-        my $h = $dev->{hostname} // ( $CTX || {} )->{host} // 'localhost';
-        push @{ $svc->{journal} }, ( map {"Oct 20 12:00:00 $h $n\[3001\]: $_"} grep {length} map { split /\n/ } @o ),
-            $k ? "Oct 20 12:00:00 $h systemd[1]: $u: Deactivated successfully." : "Oct 20 12:00:00 $h systemd[1]: $u: Main process exited, code=exited, status=1/FAILURE";
+        _log_run( $dev, $n, $svc, $k, $k, @o );
         $svc->{active} = JSON::MaybeXS::false() if $svc->{active};
         if ($k) {
-            $svc->{runs} = ( $svc->{runs} // 0 ) + 1;
             $svc->{failed} = JSON::MaybeXS::false() if $svc->{failed};
             return ( join( "\n", @warn ), 1 );
         }
@@ -8776,7 +8799,7 @@ sub _systemd_start {
             "See \"systemctl status $u\" and \"journalctl -xeu $u\" for details." ), 0 );
     }
     if ( _oneshot( $dev, $n, $svc ) ) {    # laeuft einmal durch und ist danach wieder inactive
-        $svc->{runs} = ( $svc->{runs} // 0 ) + 1;
+        _log_run( $dev, $n, $svc, 1, 1 );
         # was ein erfolgreicher Lauf anlegt (creates: { pfad => eintrag })
         $dev->{files}{$_} = Langertha::Holmgang::Sim::Linux::clone_state( $svc->{creates}{$_} ) for sort keys %{ $svc->{creates} || {} };
         $svc->{failed} = JSON::MaybeXS::false() if $svc->{failed};
@@ -8788,31 +8811,30 @@ sub _systemd_start {
         $svc->{restarts} = ( $svc->{restarts} // 0 ) + 1 if $was && $verb =~ /restart/;
         $svc->{active} = JSON::MaybeXS::false() if $svc->{active};
         $svc->{failed} = JSON::MaybeXS::true() unless $svc->{failed};
-        $svc->{last_error} = $e;
+        _log_check_error( $dev, $n, $svc, $e );
         return ( join( "\n", @warn, "Job for $n.service failed because the control process exited with error code.",
             "See \"systemctl status $n.service\" and \"journalctl -xeu $n.service\" for details." ), 0 );
     }
     $svc->{restarts} = ( $svc->{restarts} // 0 ) + 1 if $was && $verb =~ /restart/;
     _restart_effect( $dev, $n, $verb );
+    $svc = $dev->{services}{$n} || $svc;    # wg-quick@ setzt das Geraet neu zusammen
     _app_event( $dev, $n, $was ? 'restart' : 'start' ) unless $was && $verb !~ /restart/;
     # journal_start: was der Dienst beim (Neu-)Start ins Journal schreibt
     push @{ $svc->{journal} }, @{ $svc->{journal_start} } if ref $svc->{journal_start} eq 'ARRAY' && !( $verb eq 'start' && $was );
     $svc->{active} = JSON::MaybeXS::true() unless $svc->{active};
     $svc->{failed} = JSON::MaybeXS::false() if $svc->{failed};
-    # Laufzeitdateien (Socket, PID-Datei) legt der laufende Dienst an — sofern es das Verzeichnis gibt
-    for my $rf ( @{ $svc->{runtime_files} || [] } ) {
-        ( my $d = $rf->{path} ) =~ s{/[^/]+\z}{};
-        next unless _is_dir( $dev, $d ) && !exists $dev->{files}{ $rf->{path} };
-        $dev->{files}{ $rf->{path} } = { content => '', owner => $rf->{owner} // $svc->{user} // $uuser // 'root',
-            group => $rf->{group} // $ugrp // $svc->{user} // $uuser // 'root',
-            mode => $rf->{mode} // '0660', ( $rf->{type} ? ( type => $rf->{type} ) : () ) };
-    }
     if ( !$was || $verb =~ /restart/ ) {
         $svc->{_started} = $props if length $ut;    # womit der Prozess laeuft
-        _log( $dev, $n, $svc, $was ? ( "systemd[1]: Stopping $u" . _desc($svc) . '...', "systemd[1]: $u: Deactivated successfully." ) : (),
-            "systemd[1]: Started $u" . _desc($svc) . '.' );
-        # neuer Prozess: neue Haupt-PID (die der Startmeldungen), Startzeit = Zeit der Zeile "Started"
-        my $pid = $svc->{_pid} = 50000 + ( $dev->{_tick} // 0 );
+        _log( $dev, $n, $svc, "systemd[1]: Stopping $u" . _desc( $svc, $n ) . '...', "systemd[1]: $u: Deactivated successfully." ) if $was;
+        # neuer Prozess: neue Haupt-PID (die der Startmeldungen), Startzeit = Zeit der Zeile "Started";
+        # was der Daemon vor der Bereitschaft meldet (sshd lauscht), steht davor
+        # wg-quick@ ist Type=oneshot mit RemainAfterExit: Starting, die Schritte, Finished
+        my $oneshot = $n =~ /\Awg-quick\@/;
+        _log( $dev, $n, $svc, "systemd[1]: Starting $u" . _desc( $svc, $n ) . '...' ) if $oneshot;
+        my @pre = _daemon_lines( $dev, $n, $verb );
+        my $pid = $svc->{_pid} = 50000 + ( $dev->{_tick} // 0 ) + @pre + 1;
+        _log( $dev, $n, $svc, ( map { _daemon_prog( $svc, $n ) . "[$pid]: $_" } @pre ),
+            'systemd[1]: ' . ( $oneshot ? 'Finished' : 'Started' ) . " $u" . _desc( $svc, $n ) . '.' );
         $svc->{_since} = _jtime( $svc->{_log}[-1] );
         # wo der neue Prozess lauscht (wie er die Datei gelesen hat), Zeilen in seinem Log
         $svc->{_listen} = [ _svc_listen( $dev, $n, $svc ) ] if ref $svc->{listen} eq 'HASH';
@@ -8820,6 +8842,7 @@ sub _systemd_start {
         # Startmeldungen des Dienstes (Kolon, duerfen vom Zustand abhaengen)
         _log( $dev, $n, $svc, map { ( $svc->{exec} // $n ) . "[$pid]: " . _render( $_, $CTX ? $CTX->{state} : {} ) =~ s/\s+\z//r }
             @{ $svc->{start_log} || [] } );
+        _runtime_files( $dev, $n, $svc, 0 );    # der alte Prozess raeumt seine weg, der neue legt sie an
         if ( $n eq 'systemd-journald' && exists $svc->{_journald_flushed} ) {    # der neue journald meldet, wohin er schreibt
             my $flush = delete $svc->{_journald_flushed};
             my ($id) = map { m{\A/var/log/journal/([0-9a-f]{32})/} ? $1 : () } _under( $dev, '/var/log/journal' );
@@ -8827,9 +8850,28 @@ sub _systemd_start {
                 $flush && defined $id ? "Time spent on flushing to /var/log/journal/$id is 9.871ms for 1520 entries." : () );
         }
     }
+    _runtime_files( $dev, $n, $svc, 1, $uuser, $ugrp );
     _reopen_logs( $dev, $n ) unless $verb eq 'start' && $was;
     _pg_event( $dev, $n, $verb =~ /restart/ ? 'restart' : $verb ) unless $verb eq 'start' && $was;
     return ( join( "\n", @warn ), 1 );
+}
+
+# Laufzeitdateien eines Dienstes (runtime_files): der laufende Dienst legt sie an, sofern es
+# das Verzeichnis gibt — ein Socket leer, jede andere Datei ist die PID-Datei mit der
+# Haupt-PID; beim Stopp raeumt er sie weg ($up 0)
+sub _runtime_files {
+    my ( $dev, $n, $svc, $up, $uuser, $ugrp ) = @_;
+    for my $rf ( @{ $svc->{runtime_files} || [] } ) {
+        next unless ref $rf eq 'HASH' && defined $rf->{path};
+        if ( !$up ) { delete $dev->{files}{ $rf->{path} } if ref $dev->{files} eq 'HASH'; next }
+        ( my $d = $rf->{path} ) =~ s{/[^/]+\z}{};
+        next unless _is_dir( $dev, $d ) && !exists $dev->{files}{ $rf->{path} };
+        $dev->{files}{ $rf->{path} } = { content => ( $rf->{type} // '' ) eq 'socket' ? '' : _main_pid( $dev, $n ) . "\n",
+            owner => $rf->{owner} // $svc->{user} // $uuser // 'root',
+            group => $rf->{group} // $ugrp // $svc->{user} // $uuser // 'root',
+            mode => $rf->{mode} // '0660', ( $rf->{type} ? ( type => $rf->{type} ) : () ) };
+    }
+    return;
 }
 
 # ExecStart= einer Unit als Shell-Skripte im Zustand: ( [ skript, argumente … ], … ) —
@@ -8846,21 +8888,90 @@ sub _script_steps {
     return @steps;
 }
 
-sub _desc { my ($svc) = @_; return defined $svc->{description} ? " - $svc->{description}" : '' }
+# Beschreibung einer Unit: description im Zustand, fuer wg-quick@ die der Debian-Unit
+sub _description {
+    my ( $svc, $n ) = @_;
+    return $svc->{description} if defined $svc->{description};
+    return defined $n && $n =~ /\Awg-quick\@(.+)\z/ ? "WireGuard via wg-quick(8) for $1" : undef;
+}
 
-# Uhr der Simulation fuer neue Journalzeilen (clock am Geraet, z. B. "Oct 24 09:12")
-sub _clock { my ($dev) = @_; return $dev->{clock} // 'Oct 20 09:12' }
+sub _desc { my ( $svc, $n ) = @_; my $d = _description( $svc, $n ); return defined $d ? " - $d" : '' }
+
+# Eigene Simulation (nginx): die Pruefung vor dem Start bzw. reload (nginx -t, ein eigener
+# Prozess) scheitert — ihre Meldungen zur Uhr ins Journal
+sub _log_check_error {
+    my ( $dev, $n, $svc, $e ) = @_;
+    my $pid = 50000 + ( $dev->{_tick} // 0 ) + 1;
+    _log( $dev, $n, $svc, map { ( $svc->{exec} // $n ) =~ s{.*/}{}r . "[$pid]: $_" } split /\n/, $e );
+    return;
+}
+
+# Was ein Daemon mit eigener Simulation nach dem Laden ins Journal schreibt (ohne prog[pid]:):
+# sshd beim Start und beim reload, wg-quick@ seine Schritte ([#] …, _wg_steps)
+sub _daemon_lines {
+    my ( $dev, $n, $verb ) = @_;
+    if ( $n =~ /\Awg-quick\@/ ) {
+        my $svc = ( $dev->{services} || {} )->{$n} || {};
+        return @{ delete( $svc->{_wg_steps} ) || [] };
+    }
+    return () unless ( $n eq 'ssh' || $n eq 'sshd' ) && _sshd_sim()->can('active')->($dev);
+    return _sshd_sim()->can('journal_lines')->( $dev, $n, $verb );
+}
+
+# Programmname eines Dienstes im Journal: wg-quick fuer wg-quick@, sonst exec ohne Pfad
+sub _daemon_prog {
+    my ( $svc, $n ) = @_;
+    return $n =~ /\Awg-quick\@/ ? 'wg-quick' : ( $svc->{exec} // $n ) =~ s{.*/}{}r;
+}
+
+# Uhr fuer neue Journalzeilen ("Oct 24 09:12"): clock am Geraet, sonst die Minute von _dev_now
+sub _clock {
+    my ($dev) = @_;
+    return $dev->{clock} // POSIX::strftime( '%b %d %H:%M', _local_tm( _dev_now($dev) ) );
+}
 
 # Journalzeilen anhaengen (unter _log: Laufzeitspur, „sonst nichts geaendert" sieht sie nicht)
 sub _log {
     my ( $dev, $n, $svc, @lines ) = @_;
     return unless @lines;
     my $host = $CTX && $CTX->{host} ? $CTX->{host} : $dev->{hostname} // 'localhost';
-    for my $l (@lines) {
-        my $t = ++$dev->{_tick};
-        push @{ $svc->{_log} }, sprintf( '%s:%02d %s %s', _clock($dev), 3 + $t % 57, $host, $l );
-    }
+    _log_line( $dev, $svc, "$host $_" ) for @lines;
     return;
+}
+
+# eine ganze Zeile ("host prog[pid]: text") zur Uhr ins Journal des Dienstes
+sub _log_line {
+    my ( $dev, $svc, $l ) = @_;
+    my $t = ++$dev->{_tick};
+    push @{ $svc->{_log} }, sprintf( '%s:%02d %s', _clock($dev), 3 + $t % 57, $l );
+    return;
+}
+
+# Ein Lauf eines oneshot-Dienstes zur Uhr: Starting, seine Ausgabe und run_journal, bei
+# Erfolg Deactivated und Finished (_ran_at: die Zeile); die Fehlerzeilen eines
+# gescheiterten Laufs ergaenzt _journal_lines wie bei jedem failed-Dienst. $count: der
+# Lauf zaehlt in runs (_runs_state: die Laeufe, die der Zustand vorher nannte)
+sub _log_run {
+    my ( $dev, $n, $svc, $ok, $count, @out ) = @_;
+    $svc->{_runs_state} //= $svc->{runs} // 0;
+    $svc->{runs} = ( $svc->{runs} // 0 ) + 1 if $count;
+    my $u = _uname($n);
+    _log( $dev, $n, $svc, "systemd[1]: Starting $u" . _desc( $svc, $n ) . '...' );
+    my $pid = 50000 + ( $dev->{_tick} // 0 ) + 1;
+    _log( $dev, $n, $svc, map {"$n\[$pid]: $_"} grep {length} map { split /\n/ } @out );
+    _log_line( $dev, $svc, $_ ) for @{ $svc->{run_journal} || [] };
+    return unless $ok;
+    _log( $dev, $n, $svc, "systemd[1]: $u: Deactivated successfully.", "systemd[1]: Finished $u" . _desc( $svc, $n ) . '.' );
+    $svc->{_ran_at} = substr( $svc->{_log}[-1], 0, 15 );
+    return;
+}
+
+# Zeitpunkt des Fehlstarts eines failed-Dienstes ("Oct 20 14:00:05"): die letzte Zeile, die
+# der Simulator fuer ihn schrieb, sonst die Uhr
+sub _failed_stamp {
+    my ( $dev, $svc ) = @_;
+    my $last = ( $svc->{_log} || [] )->[-1];
+    return defined $last ? substr( $last, 0, 15 ) : _clock($dev) . ':03';
 }
 
 sub _journal_lines {
@@ -8869,8 +8980,6 @@ sub _journal_lines {
     my $u = _uname($n);
     _journald_boot( $dev, $svc, $host ) if $n eq 'systemd-journald';
     my @l = ( @{ $svc->{journal} || $svc->{_boot} || [] }, @{ $svc->{_log} || [] } );
-    # eigene Simulation (nginx): Meldung des letzten gescheiterten Starts bzw. reload
-    push @l, map {"Oct 24 09:12:03 $host $n\[2210]: $_"} split /\n/, $svc->{last_error} if defined $svc->{last_error};
     push @l, @{ $dev->{bind}{log} || [] } if $dev->{bind} && $n eq ( $dev->{bind}{service} // 'named' );
     push @l, _ssh_access()->can('journal')->( $dev, $host ) if ( $n eq 'ssh' || $n eq 'sshd' ) && $dev->{ssh_tries};
     if ( $n =~ /\.timer\z/ ) {
@@ -8880,20 +8989,30 @@ sub _journal_lines {
     }
     if ( !$svc->{active} && ( $svc->{failed} || _failing_need( $dev, $svc ) ) ) {
         my $bad = _failing_need( $dev, $svc );
-        my $c = _clock($dev);
+        my $c = _failed_stamp( $dev, $svc );
         push @l, @{ $bad->{log} || [] } if $bad;
-        push @l, "$c:03 $host systemd[1]: $u: Main process exited, code=exited, status=1/FAILURE",
-            "$c:03 $host systemd[1]: $u: Failed with result 'exit-code'.",
-            "$c:03 $host systemd[1]: Failed to start $u" . _desc($svc) . '.'
+        push @l, "$c $host systemd[1]: $u: Main process exited, code=exited, status=1/FAILURE",
+            "$c $host systemd[1]: $u: Failed with result 'exit-code'.",
+            "$c $host systemd[1]: Failed to start $u" . _desc( $svc, $n ) . '.'
             if $svc->{failed} && !_unit_bad( $n, _unit_props( $svc->{unit_loaded} // _unit_text( $dev, $n, $svc ) ) );
     }
-    for my $r ( 1 .. ( $svc->{runs} // 0 ) ) {
-        my $d = defined $svc->{description} ? " - $svc->{description}" : '';
-        push @l, sprintf( "Oct 20 14:%02d:00 $host systemd[1]: Starting $u$d...", $r ), map( { sprintf "Oct 20 14:%02d:01 %s", $r, $_ } @{ $svc->{run_journal} || [] } ),
-            sprintf( "Oct 20 14:%02d:01 $host systemd[1]: $u: Deactivated successfully.", $r ),
-            sprintf( "Oct 20 14:%02d:01 $host systemd[1]: Finished $u$d.", $r );
+    # Laeufe aus dem Zustand (runs ohne Zeilen des Simulators): je eine Minute vor der Uhr
+    for my $r ( _runs_before( $dev, $svc ) ) {
+        my $t = POSIX::strftime( '%b %d %H:%M', _local_tm($r) );
+        push @l, "$t:00 $host systemd[1]: Starting $u" . _desc( $svc, $n ) . '...', map( {"$t:01 $_"} @{ $svc->{run_journal} || [] } ),
+            "$t:01 $host systemd[1]: $u: Deactivated successfully.",
+            "$t:01 $host systemd[1]: Finished $u" . _desc( $svc, $n ) . '.';
     }
     return @l;
+}
+
+# Laeufe, die der Zustand nennt (runs), ohne die des Simulators: ihre Startminuten (Epoche),
+# der letzte eine Minute vor der Uhr
+sub _runs_before {
+    my ( $dev, $svc ) = @_;
+    my $k = $svc->{_runs_state} // $svc->{runs} // 0;
+    my $now = _jtime( _clock($dev) . ':00' );
+    return map { $now - 60 * $_ } reverse 1 .. $k;
 }
 
 sub _journalctl {
@@ -9059,7 +9178,7 @@ sub _journal_file_lines {
     my $i = 0;
     for my $p ( grep {/\.journal~?\z/} _under( $dev, '/var/log/journal' ), _under( $dev, '/run/log/journal' ) ) {
         my $fe = _file_entry( $dev, $p );
-        my $lt = defined $fe->{mtime} ? _mtime($fe) : _sim_now() + Langertha::Holmgang::Sim::Linux::Calendar::offset( _sim_now() );    # Ortszeit
+        my $lt = defined $fe->{mtime} ? _mtime($fe) : _local_now($dev);    # Ortszeit
         my @g = gmtime $lt;
         my $stamp = sprintf '%s %2d %02d:%02d:%02d', (qw( Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec ))[ $g[4] ], $g[3], $g[2], $g[1], $g[0];
         my $m = $msg[ $i++ % @msg ];
@@ -9171,7 +9290,7 @@ sub _unit_changed {
 sub _timer_next {
     my ( $dev, $n, $svc ) = @_;
     my $i = _timer_info( $dev, $n, $svc );
-    my ($t) = sort { $a <=> $b } grep {defined} map { Langertha::Holmgang::Sim::Linux::Calendar::next_elapse( $_, _sim_now() ) } @{ $i->{cal} };
+    my ($t) = sort { $a <=> $b } grep {defined} map { Langertha::Holmgang::Sim::Linux::Calendar::next_elapse( $_, _dev_now($dev) ) } @{ $i->{cal} };
     return $t;
 }
 
@@ -9192,10 +9311,13 @@ sub _systemctl_status {
     my $since = _svc_since($svc) // _parse_stamp($BOOT_STAMP);
     my $act = $svc->{active} ? ( $timer ? 'active (waiting)' : 'active (running)' ) . ' since '
             . Langertha::Holmgang::Sim::Linux::Calendar::format_local($since) . '; ' . _ago( $dev, $since )
-        : $svc->{failed} ? "failed (Result: exit-code) since Tue 2026-10-20 09:12:03 CEST; 4h 47min ago"
-        : $svc->{runs} ? 'inactive (dead) since Tue 2026-10-20 14:0' . $svc->{runs} . ':01 CEST; 1min ago'
+        : $svc->{failed} ? do { my $t = _jtime( _failed_stamp( $dev, $svc ) ); 'failed (Result: exit-code) since ' . Langertha::Holmgang::Sim::Linux::Calendar::format_local($t) . '; ' . _ago( $dev, $t ) }
+        : $svc->{runs} ? do {
+            my ($last) = reverse _runs_before( $dev, $svc );
+            my $t = defined $svc->{_ran_at} ? _jtime( $svc->{_ran_at} ) : defined $last ? $last + 1 : _jtime( _failed_stamp( $dev, $svc ) );
+            'inactive (dead) since ' . Langertha::Holmgang::Sim::Linux::Calendar::format_local($t) . '; ' . _ago( $dev, $t ) }
         : 'inactive (dead)';
-    my $head = ( $svc->{active} ? '●' : $svc->{failed} ? '×' : '○' ) . " $u" . ( defined $svc->{description} && !$svc->{masked} ? " - $svc->{description}" : '' );
+    my $head = ( $svc->{active} ? '●' : $svc->{failed} ? '×' : '○' ) . " $u" . ( $svc->{masked} ? '' : _desc( $svc, $n ) );
     $bad ||= _unit_bad( $n, _unit_props( $svc->{unit_loaded} // _unit_text( $dev, $n, $svc ) ) );
     my @l = ( $head, $svc->{masked} ? "     Loaded: masked (Reason: Unit $u is masked.)"
         : $bad ? "     Loaded: bad-setting (Reason: Unit $u has a bad unit file setting.)"
@@ -9216,7 +9338,7 @@ sub _systemctl_status {
     if ($timer) {
         my $next = $svc->{active} ? _timer_next( $dev, $n, $svc ) : undef;
         push @l, '    Trigger: ' . ( defined $next ? Langertha::Holmgang::Sim::Linux::Calendar::format_local($next) . '; '
-            . Langertha::Holmgang::Sim::Linux::Calendar::left( $next - _sim_now() ) . ' left' : 'n/a' );
+            . Langertha::Holmgang::Sim::Linux::Calendar::left( $next - _dev_now($dev) ) . ' left' : 'n/a' );
         push @l, '   Triggers: ● ' . _timer_info( $dev, $n, $svc )->{activates};
     }
     push @l, '   Main PID: ' . _main_pid( $dev, $n ) . ' (' . ( $svc->{exec} // $n ) . ')' if $svc->{active} && !$timer;
@@ -9257,9 +9379,9 @@ sub _list_timers {
         my $last = _parse_stamp( $svc->{last} );
         push @rows, [ $next // 9e12,
             defined $next ? Langertha::Holmgang::Sim::Linux::Calendar::format_local($next) : '-',
-            defined $next ? Langertha::Holmgang::Sim::Linux::Calendar::left( $next - _sim_now() ) . ' left' : '-',
+            defined $next ? Langertha::Holmgang::Sim::Linux::Calendar::left( $next - _dev_now($dev) ) . ' left' : '-',
             defined $last ? $svc->{last} : '-',
-            defined $last ? Langertha::Holmgang::Sim::Linux::Calendar::left( _sim_now() - $last ) . ' ago' : '-',
+            defined $last ? Langertha::Holmgang::Sim::Linux::Calendar::left( _dev_now($dev) - $last ) . ' ago' : '-',
             $n, _timer_info( $dev, $n, $svc )->{activates} ];
     }
     @rows = sort { $a->[0] <=> $b->[0] || $a->[5] cmp $b->[5] } @rows;
@@ -9323,7 +9445,7 @@ sub _systemctl_show {
             my $timer = $n =~ /\.timer\z/;
             my $i = $timer ? _timer_info( $dev, $n, $svc ) : undef;
             my $prop = sub { my ($k) = @_; my ($v) = $t =~ /^\s*\Q$k\E\s*=\s*(.*?)\s*$/m; $v };
-            $p{Description} = $svc->{description} // $prop->('Description') // $u;
+            $p{Description} = _description( $svc, $n ) // $prop->('Description') // $u;
             $p{LoadState} = $svc->{masked} ? 'masked' : $timer && !@{ $i->{cal} } && !$i->{other} ? 'bad-setting' : 'loaded';
             $p{ActiveState} = $svc->{active} ? 'active' : $svc->{failed} ? 'failed' : 'inactive';
             $p{SubState} = $svc->{active} ? ( $timer ? 'waiting' : 'running' ) : $svc->{failed} ? 'failed' : 'dead';
@@ -9332,7 +9454,7 @@ sub _systemctl_show {
             if ($timer) {
                 my $next = $svc->{active} ? _timer_next( $dev, $n, $svc ) : undef;
                 $p{TimersCalendar} = join "\n", map {
-                    my $ne = Langertha::Holmgang::Sim::Linux::Calendar::next_elapse( $_, _sim_now() );
+                    my $ne = Langertha::Holmgang::Sim::Linux::Calendar::next_elapse( $_, _dev_now($dev) );
                     "{ OnCalendar=$_->{normalized} ; next_elapse=" . ( defined $ne ? Langertha::Holmgang::Sim::Linux::Calendar::format_local($ne) : 'n/a' ) . ' }'
                 } @{ $i->{cal} };
                 $p{NextElapseUSecRealtime} = defined $next ? Langertha::Holmgang::Sim::Linux::Calendar::format_local($next) : '';
@@ -9403,29 +9525,39 @@ sub _restart_effect {
         # start/restart wie die Unit: wg-quick down (falls oben), dann wg-quick up
         my $n  = $1;
         my $up = ( ( ( $dev->{interfaces} || {} )->{$n} || {} )->{state} // 'DOWN' ) ne 'DOWN';
+        my $fail_log = sub {    # Starting und die Meldung von wg-quick zur Uhr; die Fehlerzeilen folgen (failed)
+            my ( $s, $e ) = @_;
+            my $pid = 50000 + ( $dev->{_tick} // 0 ) + 2;
+            _log( $dev, $name, $s, "systemd[1]: Starting " . _uname($name) . _desc( $s, $name ) . '...', map {"wg-quick[$pid]: $_"} split /\n/, $e );
+        };
         if ( $verb eq 'start' && $up ) {
             return if $svc && $svc->{active};
             # von Hand hochgefahren: die Unit scheitert an der vorhandenen Schnittstelle
             $svc->{failed} = JSON::MaybeXS::true() if $svc;
-            $svc->{journal} = [ @{ $svc->{journal} || [] }, "Oct 20 09:12:03 wg-quick[4711]: wg-quick: `$n' already exists" ] if $svc;
+            $fail_log->( $svc, "wg-quick: `$n' already exists" ) if $svc;
             die "Job for $name.service failed because the control process exited with error code.\n"
                 . "See \"systemctl status $name.service\" and \"journalctl -xeu $name.service\" for details.\n";
         }
         my $copy = Langertha::Holmgang::Sim::Linux::clone_state($dev);
-        eval { _wg_down( $copy, $n ) if $up; 1 } or do { my $e = $@; die "Job for $name.service failed.\n$e" };
+        my ( $dout, $uout ) = ( '', '' );
+        eval { $dout = _wg_down( $copy, $n ) if $up; 1 } or do { my $e = $@; die "Job for $name.service failed.\n$e" };
         my $down = Langertha::Holmgang::Sim::Linux::clone_state($copy);
-        if ( !eval { _wg_up( $copy, $n ); 1 } ) {
+        if ( !eval { $uout = _wg_up( $copy, $n ); 1 } ) {
             my $e = $@;
             %$dev = %$down;
             my $s = $dev->{services}{$name} //= {};
             $s->{active} = JSON::MaybeXS::false() if $s->{active};
             $s->{failed} = JSON::MaybeXS::true();
-            $s->{journal} = [ @{ $s->{journal} || [] }, map {"Oct 20 09:12:03 wg-quick[4711]: $_"} split /\n/, $e ];
+            $fail_log->( $s, $e =~ s/\s+\z//r );
             die "Job for $name.service failed because the control process exited with error code.\n"
                 . "See \"systemctl status $name.service\" and \"journalctl -xeu $name.service\" for details.\n";
         }
         my $s = $copy->{services}{$name};
-        if ($s) { $s->{active} = JSON::MaybeXS::true(); $s->{failed} = JSON::MaybeXS::false() if $s->{failed} }
+        if ($s) {
+            $s->{active} = JSON::MaybeXS::true();
+            $s->{failed} = JSON::MaybeXS::false() if $s->{failed};
+            $s->{_wg_steps} = [ grep {length} split /\n/, join( "\n", $dout // '', $uout // '' ) ];    # fuers Journal (_daemon_lines)
+        }
         %$dev = %$copy;
         return;
     }
@@ -9599,7 +9731,7 @@ sub _systemctl {
             map { my $v = $svcs->{$_};
                 sprintf( '%s %-30s loaded %-8s %-8s %s', $v->{failed} ? '●' : ' ', _uname($_),
                     $v->{active} ? 'active' : $v->{failed} ? 'failed' : 'inactive',
-                    $v->{active} ? ( /\.timer\z/ ? 'waiting' : 'running' ) : $v->{failed} ? 'failed' : 'dead', $v->{description} // '' ) } @n ), 1 );
+                    $v->{active} ? ( /\.timer\z/ ? 'waiting' : 'running' ) : $v->{failed} ? 'failed' : 'dead', _description( $v, $_ ) // '' ) } @n ), 1 );
     }
     if ( $verb eq 'daemon-reload' ) {
         if ( $dev->{storage} ) {    # systemd liest die fstab neu (Mount-Units)
@@ -9679,7 +9811,7 @@ sub _systemctl {
             }
             if ( $verb eq 'reload' ) {
                 if ( defined( my $e = _svc_hook( $dev, $n, 'reload' ) ) ) {    # laeuft mit der alten Konfiguration weiter
-                    $svc->{last_error} = $e;
+                    _log_check_error( $dev, $n, $svc, $e );
                     push @out, "Job for $n.service failed because the control process exited with error code.",
                         "See \"systemctl status $n.service\" and \"journalctl -xeu $n.service\" for details.";
                     $ok = 0;
@@ -9688,10 +9820,11 @@ sub _systemctl {
                 _restart_effect( $dev, $n, 'reload' );
                 _reopen_logs( $dev, $n );
                 _pg_event( $dev, $n, 'reload' );
-                _log( $dev, $n, $svc, "systemd[1]: Reloading $u" . _desc($svc) . '...',
-                    ( map { ( $svc->{exec} // $n ) . '[' . ( 50000 + ( $dev->{_tick} // 0 ) ) . ']: ' . _render( $_, $CTX ? $CTX->{state} : {} ) =~ s/\s+\z//r }
+                _log( $dev, $n, $svc, "systemd[1]: Reloading $u" . _desc( $svc, $n ) . '...',
+                    ( map { _daemon_prog( $svc, $n ) . '[' . _main_pid( $dev, $n ) . "]: $_" } _daemon_lines( $dev, $n, 'reload' ) ),
+                    ( map { ( $svc->{exec} // $n ) . '[' . _main_pid( $dev, $n ) . ']: ' . _render( $_, $CTX ? $CTX->{state} : {} ) =~ s/\s+\z//r }
                         @{ $svc->{reload_log} || [] } ),
-                    "systemd[1]: Reloaded $u" . _desc($svc) . '.' );
+                    "systemd[1]: Reloaded $u" . _desc( $svc, $n ) . '.' );
                 next;
             }
             my ( $o, $k ) = _systemd_start( $dev, $n, $svc, $verb );
@@ -9704,8 +9837,9 @@ sub _systemctl {
                 $svc->{active} = JSON::MaybeXS::false();
                 _pg_event( $dev, $n, 'stop' );
                 _app_event( $dev, $n, 'stop' );
-                _log( $dev, $n, $svc, "systemd[1]: Stopping $u" . _desc($svc) . '...', "systemd[1]: $u: Deactivated successfully.",
-                    "systemd[1]: Stopped $u" . _desc($svc) . '.' );
+                _log( $dev, $n, $svc, "systemd[1]: Stopping $u" . _desc( $svc, $n ) . '...', "systemd[1]: $u: Deactivated successfully.",
+                    "systemd[1]: Stopped $u" . _desc( $svc, $n ) . '.' );
+                _runtime_files( $dev, $n, $svc, 0 );
             }
             $dev->{deleted_open} = [ grep { ( $_->{by} // '' ) ne $n } @{ $dev->{deleted_open} } ] if $dev->{deleted_open};
             if ( $n =~ /\Awg-quick\@(wg\d+)\z/ && $dev->{interfaces}{$1} && ( $dev->{interfaces}{$1}{state} // '' ) ne 'DOWN' ) {
@@ -9746,7 +9880,12 @@ sub _systemctl {
             }
             if ($now) {
                 if   ($want) { my ( $o, $k ) = _systemd_start( $dev, $n, $svc, 'start' ); push @out, $o if length $o; $ok = 0 unless $k }
-                elsif ( $svc->{active} ) { $svc->{restarts} = ( $svc->{restarts} // 0 ) + 1; $svc->{active} = JSON::MaybeXS::false(); _pg_event( $dev, $n, 'stop' ) }
+                elsif ( $svc->{active} ) {
+                    $svc->{restarts} = ( $svc->{restarts} // 0 ) + 1;
+                    $svc->{active} = JSON::MaybeXS::false();
+                    _pg_event( $dev, $n, 'stop' );
+                    _runtime_files( $dev, $n, $svc, 0 );
+                }
             }
         }
         elsif ( $verb eq 'mask' )   { $svc->{masked} = 1 unless $svc->{masked}; push @out, "Created symlink /etc/systemd/system/$u \x{2192} /dev/null." }
@@ -9770,13 +9909,13 @@ sub _systemd_analyze {
         for my $e (@a) {
             my $c = Langertha::Holmgang::Sim::Linux::Calendar::parse($e);
             if ( !$c ) { push @out, "Failed to parse calendar specification '$e': Invalid argument"; $ok = 0; next }
-            my $t = Langertha::Holmgang::Sim::Linux::Calendar::next_elapse( $c, _sim_now() );
+            my $t = Langertha::Holmgang::Sim::Linux::Calendar::next_elapse( $c, _dev_now($dev) );
             push @out, '' if @out;
             push @out, "  Original form: $e", "Normalized form: $c->{normalized}";
             if ( defined $t ) {
                 push @out, '    Next elapse: ' . Langertha::Holmgang::Sim::Linux::Calendar::format_local($t);
                 push @out, '       (in UTC): ' . Langertha::Holmgang::Sim::Linux::Calendar::format_local( $t, 1 );
-                push @out, '       From now: ' . Langertha::Holmgang::Sim::Linux::Calendar::left( $t - _sim_now() ) . ' left';
+                push @out, '       From now: ' . Langertha::Holmgang::Sim::Linux::Calendar::left( $t - _dev_now($dev) ) . ' left';
             }
             else { push @out, '    Next elapse: never' }
         }
@@ -9845,7 +9984,7 @@ sub _timedatectl {
     my @a = grep { !/\A--(?:no-pager|no-ask-password)\z/ } @$av;
     my $verb = shift(@a) // 'status';
     my $tz = $dev->{timezone} // 'Europe/Berlin';
-    my $now = _sim_now();
+    my $now = _dev_now($dev);
     my $off = $C->can('offset')->( $now, $tz );
     if ( $verb eq 'status' ) {
         my $loc = $C->can('format_local')->( $now, $tz );

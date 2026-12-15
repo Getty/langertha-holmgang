@@ -964,7 +964,7 @@ sub _command {
         my $us = int( $s * 1e6 ) + 12;
         my $lim = $run->{'slowlog-log-slower-than'} // 10000;
         if ( $lim =~ /\A\d+\z/ && $us >= $lim ) {
-            my $now = defined $dev->{clock} ? do { Langertha::Holmgang::Sim::Linux::_part('Monitoring'); Langertha::Holmgang::Sim::Linux::Monitoring::now_epoch($dev) } : 1792821600;
+            my $now = Langertha::Holmgang::Sim::Linux::_dev_now($dev);    # die Uhr des Geraets
             my $id = $r->{_slowlog_next} // 0;
             unshift @{ $r->{_slowlog} }, { id => $id, ts => $now, us => $us, args => [ 'DEBUG', 'SLEEP', $s ], client => '127.0.0.1:' . ( 43210 + $id ) };
             $r->{_slowlog_next} = $id + 1;

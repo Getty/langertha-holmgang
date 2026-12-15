@@ -1,6 +1,14 @@
 Revision history for Langertha-Holmgang
 
 {{$NEXT}}
+  - Linux simulator: one device clock for date, timedatectl, the journal,
+    systemctl status/show, list-timers, ps and who; clock is local time with
+    CEST/CET, or the fixed offset tz; oneshot runs log Starting/Finished at
+    that clock, "failed since" is the time of the failure line
+  - Linux simulator: reload lines and PID files carry the main PID; PID
+    files vanish on stop; sshd lines, login attempts, nginx check errors and
+    wg-quick@ starts are journaled at the device clock; kill -HUP is logged
+    by the daemon alone
   - RouterOS simulator: :put prints a quoted text, a whole number,
     [:len [... find ...]] and [... print count-only ...]; the other
     scripting commands, variables and { } blocks answer empty with a

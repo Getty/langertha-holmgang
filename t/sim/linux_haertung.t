@@ -331,7 +331,7 @@ subtest 'ss, ps, pkill, kill passen zusammen' => sub {
     like( sh('systemctl status ssh'), qr/Main PID: $pid \(sshd\)/, 'systemctl status: dieselbe PID' );
     sh('pkill -HUP sshd');
     ok( srv()->{services}{ssh}{active}, 'HUP: sshd laeuft weiter' );
-    like( sh('journalctl -u ssh -n 1'), qr/Reloaded ssh\.service/, '... und liest neu ein' );
+    like( sh('journalctl -u ssh -n 3'), qr/sshd\[$pid\]: Received SIGHUP; restarting\.\n.*sshd\[$pid\]: Server listening on 0\.0\.0\.0 port 22\./, '... und liest neu ein' );
     my ( $o, $ok ) = sh('kill 99999');
     like( $o, qr/\(99999\) - No such process/, 'kill: unbekannte PID' );
     sh("kill $pid");

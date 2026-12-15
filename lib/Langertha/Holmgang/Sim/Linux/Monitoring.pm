@@ -58,8 +58,8 @@ B<amtool silence add|query|expire> and C<amtool alert query> (with
 C<--alertmanager.url> or F</etc/amtool/config.yml>, else C<required flag
 --alertmanager.url not provided>; comment required; times RFC 3339 read like Go's
 C<time.Parse>, with its error texts; an empty C<--start>/C<--end> counts as not given;
-C<--duration> as a Go duration, device clock in C<tz>, default
-C<+02:00>): silences live under the service's C<silences>, each entry with
+C<--duration> as a Go duration, device clock in C<tz>, default the
+local time of the device, CEST or CET): silences live under the service's C<silences>, each entry with
 C<starts>/C<ends> (UTC), C<state> (pending|active|expired) and C<covers> — which
 of the named label sets from C<alert_targets> they match; C<alerts> names the
 firing alerts (C<alertname>, C<target>, optional C<summary> and C<since>, the start as
@@ -639,27 +639,19 @@ sub _am_routes {
     return \%out;
 }
 
-# Zeit: Uhr des Geraets (clock "Oct 24 09:12", Jahr 2026, Zone tz, Vorgabe +02:00) als Epoche
-our %MON = ( Jan => 0, Feb => 1, Mar => 2, Apr => 3, May => 4, Jun => 5, Jul => 6, Aug => 7, Sep => 8, Oct => 9, Nov => 10, Dec => 11 );
-
 =func now_epoch
 
   my $t = now_epoch($dev);
 
-The device's clock (C<clock>, year 2026, zone C<tz>) as Unix time.
+The device's clock as Unix time — the one clock of the Linux simulator: C<clock> (year
+2026, local time of the device with daylight saving time, or the fixed offset C<tz>),
+else the simulation's time.
 
 =cut
 
 sub now_epoch {
     my ($dev) = @_;
-    my ( $mon, $day, $h, $mi ) = ( $dev->{clock} // 'Oct 20 09:12' ) =~ /\A(\w{3})\s+(\d+)\s+(\d+):(\d+)/;
-    return Time::Local::timegm( 0, $mi, $h, $day, $MON{$mon} // 9, 2026 ) - _tz_secs($dev);
-}
-
-sub _tz_secs {
-    my ($dev) = @_;
-    my ( $sg, $h, $m ) = ( $dev->{tz} // '+02:00' ) =~ /\A([+-])(\d\d):?(\d\d)\z/ or return 0;
-    return ( $sg eq '-' ? -1 : 1 ) * ( $h * 3600 + $m * 60 );
+    return Langertha::Holmgang::Sim::Linux::_dev_now($dev);
 }
 
 # Go's time.Parse(time.RFC3339, VALUE), as amtool reads --start and --end: ( epoch ) or

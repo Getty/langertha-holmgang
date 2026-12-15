@@ -61,15 +61,15 @@ subtest 'Neustart: neue Haupt-PID und Startzeit, reload nicht' => sub {
     my $pid1 = prop( 'app', 'MainPID' );
     isnt( $pid1, $pid0, 'restart: neue PID' );
     my $ts1 = prop( 'app', 'ExecMainStartTimestamp' );
-    like( $ts1, qr/\ATue 2026-10-20 09:12:\d\d CEST\z/, 'restart: Startzeit von der Uhr des Simulators' );
+    like( $ts1, qr/\ATue 2026-10-20 14:00:\d\d CEST\z/, 'restart: Startzeit von der Uhr des Simulators' );
     is( prop( 'app', 'ActiveEnterTimestamp' ), $ts1, 'ActiveEnterTimestamp = Startzeit' );
     is( prop( 'app', 'NRestarts' ), '0', 'NRestarts zaehlt nur automatische Neustarts (wie systemd)' );
-    my ($jt) = sh('journalctl -u app -n 1') =~ /\AOct 20 (09:12:\d\d) .*Started app\.service/;
+    my ($jt) = sh('journalctl -u app -n 1') =~ /\AOct 20 (14:00:\d\d) .*Started app\.service/;
     ok( defined $jt && $ts1 =~ /\Q$jt\E/, 'Startzeit = Zeit der Journalzeile "Started"' );
-    like( sh('systemctl status app'), qr/Active: active \(running\) since \Q$ts1\E; 4h 4\dmin ago/, 'status: since aus dem Neustart' );
+    like( sh('systemctl status app'), qr/Active: active \(running\) since \Q$ts1\E; \d+s ago/, 'status: since aus dem Neustart' );
     like( sh('systemctl status app'), qr/Main PID: \Q$pid1\E \(app\)/, 'status: neue PID' );
     my $ps = sh('ps -o pid,lstart,cmd -C app');
-    like( $ps, qr/^\s*\Q$pid1\E Tue Oct 20 09:12:\d\d 2026 app$/m, 'ps: neue PID und Startzeit' );
+    like( $ps, qr/^\s*\Q$pid1\E Tue Oct 20 14:00:\d\d 2026 app$/m, 'ps: neue PID und Startzeit' );
     sh('systemctl stop app; systemctl start app');
     my $pid2 = prop( 'app', 'MainPID' );
     ok( $pid2 != $pid1 && $pid2 != $pid0, 'stop + start: wieder neue PID' );
@@ -216,7 +216,7 @@ subtest 'ss: Lauscher aus der Konfiguration, Log der Anwendung' => sub {
     ok( $ok, 'Start gelingt' );
     my $pid = prop( 'app', 'MainPID', 'lb' );
     like( sh( 'ss -tlnp', 'lb' ), qr/^tcp\s+LISTEN .*127\.0\.0\.1:8085\s.*users:\(\("app",pid=$pid,fd=\d+\)\)/m, 'app lauscht auf 127.0.0.1:8085 mit seiner PID' );
-    like( sh( 'tail -n 1 /var/log/app/app.log', 'lb' ), qr/\A2026-10-20 09:12:\d\d INFO  app startet, lauscht auf 127\.0\.0\.1:8085\z/, 'Start: Zeile im Log (Uhr)' );
+    like( sh( 'tail -n 1 /var/log/app/app.log', 'lb' ), qr/\A2026-10-20 14:00:\d\d INFO  app startet, lauscht auf 127\.0\.0\.1:8085\z/, 'Start: Zeile im Log (Uhr)' );
     sh( q{sed -i 's/8085/8090/' /etc/app/app.ini}, 'lb' );
     like( sh( 'ss -tlnp', 'lb' ), qr/127\.0\.0\.1:8085\s/, 'Datei geaendert, ohne Neustart: lauscht weiter wie gestartet' );
     sh( 'systemctl stop app', 'lb' );

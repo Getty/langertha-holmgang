@@ -284,25 +284,36 @@ sub load {
     my $svc = $dev->{services}{$name} or return;
     my ( $set, @fatal ) = _fatal($dev);
     if (@fatal) {
-        $host //= $dev->{hostname} // 'localhost';
         if ( $verb ne 'reload' ) {
             $svc->{active} = JSON::MaybeXS::false() if $svc->{active};
             $svc->{failed} = JSON::MaybeXS::true() unless $svc->{failed};
         }
-        push @{ $svc->{journal} }, map {"Oct 20 09:14:07 $host sshd[2207]: $_"} grep { !/\A@/ } @fatal;
+        my $pid = 50000 + ( $dev->{_tick} // 0 ) + 1;    # sshd -t (ExecStartPre/ExecReload): ein eigener Prozess
+        Langertha::Holmgang::Sim::Linux::_log( $dev, $name, $svc, map {"sshd[$pid]: $_"} grep { !/\A@/ } @fatal );
         die "Job for $name.service failed because the control process exited with error code.\n"
             . "See \"systemctl status $name.service\" and \"journalctl -xeu $name.service\" for details.\n";
     }
     my $old = JSON::MaybeXS->new( canonical => 1 )->encode( $svc->{effective} // {} );
     $svc->{effective} = $set unless JSON::MaybeXS->new( canonical => 1 )->encode($set) eq $old;
-    # wie im echten Journal: sshd lauscht wieder, systemd meldet den Start bzw. das Neuladen
-    $host //= $dev->{hostname} // 'localhost';
-    my @ports = @{ $set->{port} || [22] };
-    push @{ $svc->{journal} },
-        ( $verb eq 'reload' ? "Oct 20 09:14:07 $host sshd[701]: Received SIGHUP; restarting." : "Oct 20 09:14:07 $host systemd[1]: Starting $name.service - OpenBSD Secure Shell server..." ),
-        ( map { ( "Oct 20 09:14:07 $host sshd[2207]: Server listening on 0.0.0.0 port $_.", "Oct 20 09:14:07 $host sshd[2207]: Server listening on :: port $_." ) } @ports ),
-        "Oct 20 09:14:07 $host systemd[1]: " . ( $verb eq 'reload' ? 'Reloaded' : 'Started' ) . " $name.service - OpenBSD Secure Shell server.";
     return;
+}
+
+=func journal_lines
+
+  my @msg = journal_lines( $dev, $service, $verb );   # start | restart | reload
+
+What sshd writes to the journal after it loaded its configuration (without
+C<sshd[PID]:>): on C<reload> C<Received SIGHUP; restarting.>, then
+C<Server listening on …> per port of the running configuration.
+
+=cut
+
+sub journal_lines {
+    my ( $dev, $name, $verb ) = @_;
+    my $svc = ( $dev->{services} || {} )->{$name} || {};
+    my @ports = @{ ( $svc->{effective} || {} )->{port} || [22] };
+    return ( $verb eq 'reload' ? 'Received SIGHUP; restarting.' : () ),
+        map { ( "Server listening on 0.0.0.0 port $_.", "Server listening on :: port $_." ) } @ports;
 }
 
 =func ssh_keygen
