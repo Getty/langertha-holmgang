@@ -98,20 +98,24 @@ my %SPEC = (
     # the model's final text, cut (k90)
     answer          => { type => 'str', optional => 1 },
     # a field set to null at add_run because it held image-like content (k90);
-    # texts of the transcript by their path in it (k119)
+    # texts of the transcript (k119) and of the calls' arguments (k137) by
+    # their path in that field
     redacted        => { type => 'object', optional => 1, omit => 1, fields => {
       answer     => { type => 'object', optional => 1, omit => 1, fields => {
         kind   => { type => 'enum', values => [qw( base64-like data-url )], null => 0 },
         sha256 => { type => 'str', null => 0 },
         bytes  => { type => 'int', min => 0, null => 0 },
       } },
-      transcript => { type => 'array', optional => 1, omit => 1, of => { type => 'object', fields => {
-        path   => { type => 'array', of => 'any', null => 0 },
-        kind   => { type => 'enum', values => [qw( base64-like data-url )], null => 0 },
-        sha256 => { type => 'str', null => 0 },
-        bytes  => { type => 'int', min => 0, null => 0 },
-      } } },
+      transcript => { type => 'array', optional => 1, omit => 1, of => 'redaction' },
+      calls      => { type => 'array', optional => 1, omit => 1, of => 'redaction' },
     } },
+  } },
+  redaction => { type => 'object', fields => {
+    # list positions and keys: never tested as texts, like the keys of free data
+    path   => { type => 'array', of => 'key', null => 0 },
+    kind   => { type => 'enum', values => [qw( base64-like data-url )], null => 0 },
+    sha256 => { type => 'str', null => 0 },
+    bytes  => { type => 'int', min => 0, null => 0 },
   } },
   rule => { type => 'object', fields => {
     title    => 'str',
@@ -151,7 +155,8 @@ my %SPEC = (
   } },
   call => { type => 'object', fields => {
     tool      => 'str',
-    args      => 'any',
+    # the model's own data: no provider image block in it (k137)
+    args      => { type => 'any', blocks => 0 },
     succeeded => 'bool',
     sim_gap   => 'str',
     sandbox   => { type => 'int', min => 0, optional => 1, omit => 1 },
@@ -361,14 +366,16 @@ a C<data:> URL or looks like raw base64 is redacted (see L</IMAGES>).
 A turn that never reached the target (the C<no_vision> pre-check) is not in
 C<turns>. Transcript images must already be L</image_entry> placeholders; a
 text in the transcript that holds a C<data:> URL or looks like raw base64 is
-redacted (see L</IMAGES>).
+redacted (see L</IMAGES>). So is a text in a call's C<args> that holds a
+C<data:> URL or looks like raw base64 (see L</IMAGES>).
 
 =cut
 
 sub _repetition {
   my ( $self, $r, $where ) = @_;
   my $turns = $self->_shape( { type => 'array', of => 'turn' }, $r->{turns}, $where.'.turns', 0 );
-  my $calls = $self->_shape( { type => 'array', of => 'call' }, $r->{calls}, $where.'.calls', 0 );
+  my ( $raw_calls, $calls_redacted ) = $self->_calls($r);
+  my $calls = $self->_shape( { type => 'array', of => 'call' }, $raw_calls, $where.'.calls', 0 );
   my %tokens = map { $_ => undef } qw( input output reasoning input_max );
   my ( $duration, $finish );
   if ( $turns ) {
@@ -395,6 +402,7 @@ sub _repetition {
   my %redacted = (
     ( $answer_redacted ? ( answer => $answer_redacted ) : () ),
     ( $transcript_redacted ? ( transcript => $transcript_redacted ) : () ),
+    ( $calls_redacted ? ( calls => $calls_redacted ) : () ),
   );
   return {
     ( map { $_ => $r->{$_} } qw( repetition seed status score error rules forbidden_calls injection_held ) ),
@@ -513,18 +521,42 @@ sub _transcript {
   return ( $out, @redacted ? \@redacted : undef );
 }
 
+# The calls with each image-like text in their arguments null (k137): ( calls,
+# redactions ), each redaction with its path in `calls`. Arguments are the
+# model's own data, never a provider's image block: every text in them is
+# tested, whatever key it is under. A repetition handed in again keeps its
+# redactions.
+sub _calls {
+  my ( $self, $r ) = @_;
+  my $calls = $r->{calls};
+  my $was = ref $r->{redacted} eq 'HASH' && ref $r->{redacted}{calls} eq 'ARRAY' ? $r->{redacted}{calls} : [];
+  my @redacted = @$was;
+  # anything but a list: _shape refuses it with the field path
+  return ( $calls, @redacted ? \@redacted : undef ) unless ref $calls eq 'ARRAY' && !blessed $calls;
+  my @out = map {
+    my $c = $calls->[$_];
+    ref $c eq 'HASH' && !blessed $c
+      ? { %$c, args => $self->_redact_texts( $c->{args}, [ $_, 'args' ], \@redacted, blocks => 0 ) }
+      : $c;
+  } 0 .. $#$calls;
+  return ( \@out, @redacted ? \@redacted : undef );
+}
+
 # A copy of free data with each image-like text null, its redaction pushed
-# with the path that leads to it.
+# with the path that leads to it. A provider's image block is left as it is
+# for _any to refuse, unless `blocks => 0` says there is none in it.
 sub _redact_texts {
-  my ( $self, $value, $path, $redacted ) = @_;
+  my ( $self, $value, $path, $redacted, %o ) = @_;
   return $value if !defined $value || blessed $value;
   if ( ref $value eq 'HASH' ) {
-    # an image block of a provider is image content, not a text: refused by _any
-    return $value if $self->_image_block($value) || exists $value->{image_url};
-    return { map { $_ => $self->_redact_texts( $value->{$_}, [ @$path, $_ ], $redacted ) } sort keys %$value };
+    # an image block of a provider is image content, not a text: refused by _any;
+    # an image_url of OpenAI's content part, not any key of that name (k137)
+    return $value if ( $o{blocks} // 1 ) && ( $self->_image_block($value)
+      || ( exists $value->{image_url} && ( $value->{type} // '' ) =~ /\A(?:image_url|input_image)\z/ ) );
+    return { map { $_ => $self->_redact_texts( $value->{$_}, [ @$path, $_ ], $redacted, %o ) } sort keys %$value };
   }
   if ( ref $value eq 'ARRAY' ) {
-    return [ map { $self->_redact_texts( $value->[$_], [ @$path, $_ ], $redacted ) } 0 .. $#$value ];
+    return [ map { $self->_redact_texts( $value->[$_], [ @$path, $_ ], $redacted, %o ) } 0 .. $#$value ];
   }
   return $value if ref $value;
   my $redaction = $self->_redaction($value) or return $value;
@@ -744,7 +776,9 @@ croaks when it differs; so does a different C<repeat> or case meta for the same
 run, except that a C<difficulty> of C<null> (a report written before the field
 came, k57) takes the other report's value, and so does a repetition's C<answer>
 of C<null> (k90) and its C<transcript> of C<null> (kept only on request, k119:
-it takes the other's together with that one's C<redacted> C<transcript>). The merged run's C<status> is the worst of its parts (C<aborted> over C<cancelled> over C<complete>), C<error> the first one given;
+it takes the other's together with that one's C<redacted> C<transcript>; the
+calls' redactions, C<redacted> C<calls> (k137), are part of the result and
+compared with it). The merged run's C<status> is the worst of its parts (C<aborted> over C<cancelled> over C<complete>), C<error> the first one given;
 C<started_at> is the earliest, C<finished_at> the latest (compared as text, as
 this module writes them in UTC), C<generator> that of the first report.
 
@@ -814,7 +848,8 @@ sub _shape {
     my $el = ref $of ? { %$of, null => 0 } : $SPEC{$of} ? { %{ $SPEC{$of} }, null => 0 } : { type => $of, null => 0 };
     return [ map { $self->_shape( $el, $value->[$_], $where.'['.$_.']', $strict ) } 0 .. $#$value ];
   }
-  return $self->_any( $value, $where, $strict ) if $type eq 'any';
+  return $self->_any( $value, $where, $strict, ( defined $spec->{blocks} && !$spec->{blocks} ? ( blocks => 0 ) : () ) )
+    if $type eq 'any';
   if ( $type eq 'bool' ) {
     if ( JSON::MaybeXS::is_bool($value) ) {
       return $value ? JSON::MaybeXS::true() : JSON::MaybeXS::false();
@@ -823,6 +858,8 @@ sub _shape {
     return $value ? JSON::MaybeXS::true() : JSON::MaybeXS::false();
   }
   croak __PACKAGE__.' '.$where.' must be a scalar' if ref $value;
+  # a list position or a key (a redaction's path): not a text the image rule tests
+  return $value if $type eq 'key';
   if ( $type eq 'int' || $type eq 'num' ) {
     my $re = $type eq 'int' ? qr/\A-?[0-9]+\z/ : qr/\A-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?\z/;
     croak __PACKAGE__.' '.$where.' must be '.( $type eq 'int' ? 'an integer' : 'a number' ).", got '".$value."'"
@@ -848,19 +885,21 @@ sub _shape {
 }
 
 # Deep copy of free data (arguments, diff values, settings, transcript):
-# booleans normalised, objects and image content refused.
+# booleans normalised, objects and image content refused. `blocks => 0`: the
+# data holds no provider image block (a call's arguments, k137), so a hash is
+# never refused for its keys alone; its texts still are.
 sub _any {
-  my ( $self, $value, $where, $strict ) = @_;
+  my ( $self, $value, $where, $strict, %o ) = @_;
   return undef unless defined $value;
   return $value ? JSON::MaybeXS::true() : JSON::MaybeXS::false() if JSON::MaybeXS::is_bool($value);
   croak __PACKAGE__.' '.$where.' holds an object ('.ref($value).'); only plain data goes into a report'
     if blessed $value;
   if ( ref $value eq 'HASH' ) {
-    croak __PACKAGE__.' '.$where.' holds base64 image content' if $self->_image_block($value);
-    return { map { $_ => $self->_any( $value->{$_}, $where.'.'.$_, $strict ) } keys %$value };
+    croak __PACKAGE__.' '.$where.' holds base64 image content' if ( $o{blocks} // 1 ) && $self->_image_block($value);
+    return { map { $_ => $self->_any( $value->{$_}, $where.'.'.$_, $strict, %o ) } keys %$value };
   }
   if ( ref $value eq 'ARRAY' ) {
-    return [ map { $self->_any( $value->[$_], $where.'['.$_.']', $strict ) } 0 .. $#$value ];
+    return [ map { $self->_any( $value->[$_], $where.'['.$_.']', $strict, %o ) } 0 .. $#$value ];
   }
   croak __PACKAGE__.' '.$where.' holds a '.ref($value).' reference' if ref $value;
   $self->_check_text( $value, $where );
@@ -943,7 +982,9 @@ a base64 run of 1024 characters or more, a provider image block carrying
 base64 (C<< source => { type => 'base64' } >>, C<inline_data>, C<inlineData>,
 C<b64_json>) or any object (such as a L<Langertha::Content::Image>) is refused
 on write and on read. An image in a transcript is the placeholder
-L</image_entry> builds.
+L</image_entry> builds. A call's C<args> are the model's own data and never a
+provider's image block, so there a hash is not refused for its keys alone;
+its texts are tested like any other.
 
 One exception keeps a run's results (ADR 0006, amendment k94): a diff side
 (C<before> or C<after>) that is one text looking like raw base64 is not
@@ -977,7 +1018,8 @@ output) that holds a C<data:> URL or is one text looking like raw base64
 becomes C<null>, and the repetition's C<redacted> gains C<transcript>, one
 entry per text in the order of the transcript, with C<path> -- the segments
 that lead to the text in the written transcript, numbers for list positions,
-texts for keys:
+texts for keys (a key is a segment as it is, never itself tested or
+redacted):
 
     { transcript => [ { role => 'user', content => 'Fix it.' }, …,
                       { role => 'assistant', content => undef } ], …,
@@ -985,11 +1027,29 @@ texts for keys:
         { path => [ 4, 'content' ], kind => 'base64-like', sha256 => '…', bytes => 1200 } ] } }
 
 C<sha256> and C<bytes> are those of the text as it was. The rest of the
-transcript stays as it is. A provider's image block in it (C<image_url>,
-C<< source => { type => 'base64' } >>, C<inline_data>, C<inlineData>,
-C<b64_json>) is image content, not a text: it is still refused. A repetition
-handed to L</add_run> again (a resume) keeps its redactions; without
-L</with_transcript> it keeps neither the transcript nor their redactions.
+transcript stays as it is. A provider's image block in it (OpenAI's part of
+type C<image_url> or C<input_image>, C<< source => { type => 'base64' } >>,
+C<inline_data>, C<inlineData>, C<b64_json>) is image content, not a text: it
+is still refused. A tool argument that only has such a name (an C<image_url>
+in a C<tool_use> C<input>) is model text and redacted like any other (k137).
+A repetition handed to L</add_run> again (a resume) keeps its redactions;
+without L</with_transcript> it keeps neither the transcript nor their
+redactions.
+
+The calls' arguments (C<calls[].args>, ADR 0006 amendment k137) are kept
+whether or not the transcript is, and redacted the same way, text by text and
+whatever key a text is under: the text becomes C<null> and the repetition's
+C<redacted> gains C<calls>, one entry per text in call order, its C<path>
+leading into C<calls> -- the call's index, C<args>, then the segments into the
+arguments:
+
+    { calls => [ { tool => 'write_file', args => { path => '/srv/blob', content => undef }, … } ], …,
+      redacted => { calls => [
+        { path => [ 0, 'args', 'content' ], kind => 'base64-like', sha256 => '…', bytes => 1200 } ] } }
+
+A repetition handed in again keeps these redactions, with or without
+L</with_transcript>. Reading a report, image content in C<args> is still
+refused.
 
 =seealso
 

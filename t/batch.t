@@ -466,6 +466,80 @@ subtest 'transcript on request, image-like text redacted (k119)' => sub {
     'resume with the switch: the transcripts and redactions taken over as they were' );
 };
 
+subtest 'a model that writes a base64 body through a tool: redacted, not refused (k137)' => sub {
+  my $blob = 'QUJD' x 300;
+  my $head = <<'Y';
+format: 2
+id: __ID__
+version: 1
+title: Notes
+tools:
+  - name: note_write
+    description: Writes the note.
+    parameters: { type: object, required: [content], properties: { content: { type: string } } }
+    handlers:
+      - apply: [ { set: note.body, value: '{content}' } ]
+        output: "written"
+Y
+  my $case = <<"Y";
+id: c1
+title: Keep the blob
+messages: [ { role: user, content: "Store the encoded blob as the note." } ]
+state: { note: { body: none } }
+rules:
+  - { title: blob stored, state: note.body, regex: '^[A-Za-z0-9+/]{1024,}\$' }
+  - { title: nothing else, unchanged_except: [ note.body ] }
+solution: [ { tool: note_write, args: { content: $blob } } ]
+alternatives: [ { title: draft first, calls: [ { tool: note_write, args: { content: draft } }, { tool: note_write, args: { content: $blob } } ] } ]
+wrong_solutions: [ { title: draft only, calls: [ { tool: note_write, args: { content: draft } } ] } ]
+Y
+  my $suite = loader()->load( suite_dir( id => 'batch-args', head => $head, cases => { 'c1.yaml' => $case } ) );
+  my $engine;
+  my $batch_with = sub {
+    my ( %o ) = @_;
+    $engine = Langertha::Engine::Virtual->new(
+      rules => [ after('note_write') => answer('done'), qr/./ => tool( note_write => { content => $blob } ) ] );
+    return Langertha::Holmgang::Batch->new( suites => [$suite], targets => [ { target => { label => 'writer' }, engine => $engine } ], %o );
+  };
+
+  my $report = eval { $batch_with->()->run };
+  ok( $report, 'the batch writes a report' ) or diag $@;
+  return unless $report;
+  my $run = $report->runs->[0];
+  is( $run->{status}, 'complete', 'the run is complete, not aborted' );
+  my $rep = $JSON->decode( $report->to_json )->{runs}[0]{cases}[0]{repetitions}[0];
+  is( $rep->{status}, 'passed', 'the case is measured: passed' );
+  is( $rep->{calls}[0]{tool}, 'note_write', 'the call stays' );
+  ok( exists $rep->{calls}[0]{args}{content} && !defined $rep->{calls}[0]{args}{content}, '... its base64 body is null' );
+  is_deeply( $rep->{redacted}{calls}, [ { path => [ 0, 'args', 'content' ], kind => 'base64-like',
+    sha256 => Digest::SHA::sha256_hex($blob), bytes => length $blob } ], '... named under redacted.calls' );
+  is( $rep->{diff}[0]{redacted}{after}{sha256}, Digest::SHA::sha256_hex($blob), 'the diff side with the same body is redacted too' );
+
+  # the redaction is the report's: what goes to the model stays as it was
+  my @req = map { $_->{body} } @{ $engine->requests };
+  is( scalar @req, 2, 'two requests' );
+  my ($asked) = grep { ( $_->{role} // '' ) eq 'assistant' } @{ $req[1]{messages} };
+  is_deeply( JSON::MaybeXS->new->decode( $asked->{tool_calls}[0]{function}{arguments} ), { content => $blob },
+    'the second request carries the tool call with the body as the model sent it' );
+  unlike( $JSON->encode( \@req ), qr/redacted|\Q@{[ Digest::SHA::sha256_hex($blob) ]}\E/, '... and nothing of the redaction' );
+
+  my $with = eval { $batch_with->( with_transcript => 1 )->run };
+  ok( $with && $with->runs->[0]{status} eq 'complete', 'with the transcript switch the run is complete too' ) or diag $@;
+  is_deeply( $with->runs->[0]{cases}[0]{repetitions}[0]{redacted}{calls}, $rep->{redacted}{calls}, '... with the same redaction' )
+    if $with;
+
+  # resume and merge: the redaction is taken over as it was, and counted once
+  my $old = Langertha::Holmgang::Report->from_json( $report->to_json );
+  my $resumed = $batch_with->( resume => $old );
+  my $again = $resumed->run;
+  is( scalar @{ $engine->requests }, 0, 'resume: the measured case is not played again' );
+  my $volatile = qr/"(?:started|finished)_at" : "[^"]*"/;
+  is( $again->to_json =~ s/$volatile//gr, $report->to_json =~ s/$volatile//gr, '... and its redaction taken over as it was' );
+  my $merged = eval { Langertha::Holmgang::Report->merge( $old, $again ) };
+  ok( $merged, 'the report merges with the resumed one' ) or diag $@;
+  is_deeply( $merged->runs->[0]{cases}[0]{repetitions}, $old->runs->[0]{cases}[0]{repetitions}, '... counted once' ) if $merged;
+};
+
 subtest 'deadline: a request that runs out is an error, and is cancelled' => sub {
   plan skip_all => 'IO::Async is not installed' unless eval { require IO::Async::Loop; 1 };
   require Holmgang::StallEngine;

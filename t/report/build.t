@@ -261,12 +261,13 @@ subtest 'transcript switch' => sub {
 
 subtest 'no image content' => sub {
   my @bad = (
-    [ 'data: URL in call args', sub { $_[0]{results}[0]{calls}[0]{args}{url} = 'data:image/png;base64,iVBORw0KGgo=' } ],
     [ 'data: URL in a rule reason', sub { $_[0]{results}[0]{rules}[0]{reason} = 'saw data:text/plain;base64,aGk=' } ],
     [ 'anthropic image block', sub { $_[0]{results}[0]{transcript} = [ { role => 'user', content => [
       { type => 'image', source => { type => 'base64', media_type => 'image/png', data => 'iVBO' } } ] } ] } ],
     [ 'openai image_url', sub { $_[0]{results}[0]{transcript} = [ { role => 'user', content => [
       { type => 'image_url', image_url => { url => 'data:image/jpeg;base64,/9j/' } } ] } ] } ],
+    [ 'openai input_image', sub { $_[0]{results}[0]{transcript} = [ { role => 'user', content => [
+      { type => 'input_image', image_url => 'data:image/jpeg;base64,/9j/' } ] } ] } ],
     [ 'gemini inline_data', sub { $_[0]{results}[0]{transcript} = [ { inline_data => { data => 'x' } } ] } ],
     [ 'object', sub { $_[0]{results}[0]{transcript} = [ { role => 'user', content => [ bless {}, 'Langertha::Content::Image' ] } ] } ],
   );
@@ -333,6 +334,115 @@ subtest 'transcript: an image-like text is redacted, not refused (k119)' => sub 
   ok !eval { $CLASS->from_json( $json->encode($doc) ); 1 }, 'an unknown redaction kind does not read';
 };
 
+subtest 'calls: an image-like argument is redacted, not refused (k137)' => sub {
+  my $png64 = 'iVBORw0KGgo' . ( 'A' x 2000 );
+  my $url   = 'data:image/png;base64,iVBORw0KGgo=';
+  my $calls = [
+    { tool => 'write_file', args => { path => '/srv/blob.b64', content => $png64 }, succeeded => 1, sim_gap => undef },
+    { tool => 'run_command', args => { host => 'gw', command => 'frobnicate' }, succeeded => 0, sim_gap => 'frobnicate' },
+    { tool => 'fetch', args => { image_url => $url, opts => { list => [ 'x', $png64 ] } }, succeeded => 0 },
+    # argument names that look like a provider block: the model's own data, not image content
+    { tool => 'decode', args => { source => { type => 'base64', data => $png64 }, inline_data => 'abc', b64_json => undef },
+      succeeded => 1 },
+    { tool => 'raw', args => 'see '.$url, succeeded => 0 },
+  ];
+  my %args = run_args();
+  $args{results}[0]{calls} = $calls;
+  my $given = $json->encode($calls);
+  my $r = $CLASS->new;
+  ok eval { $r->add_run(%args); 1 }, 'the run is not refused' or diag $@;
+  is $json->encode( $args{results}[0]{calls} ), $given, 'the result handed in is not changed';
+  my $rep = $json->decode( $r->to_json )->{runs}[0]{cases}[0]{repetitions}[0];
+  my $c = $rep->{calls};
+  ok exists $c->[0]{args}{content} && !defined $c->[0]{args}{content}, 'a base64 body is null';
+  is $c->[0]{args}{path}, '/srv/blob.b64', '... the other arguments stay';
+  is_deeply [ map { $_->{tool} } @$c ], [qw( write_file run_command fetch decode raw )], 'every call stays, in order';
+  is_deeply $c->[1]{args}, { host => 'gw', command => 'frobnicate' }, 'a call without image content is unchanged';
+  is_deeply $rep->{sim_gaps}, [ { call => 1, tool => 'run_command', gap => 'frobnicate' } ], '... and so are the gaps';
+  ok !defined $c->[2]{args}{image_url}, 'an argument named image_url holding a data: URL is null';
+  is_deeply $c->[2]{args}{opts}{list}, [ 'x', undef ], 'nested texts are redacted one by one';
+  is_deeply $c->[3]{args}, { source => { type => 'base64', data => undef }, inline_data => 'abc', b64_json => undef },
+    'argument names shaped like a provider block are not refused; only the image-like text goes';
+  ok exists $c->[4]{args} && !defined $c->[4]{args}, 'arguments that are one text are redacted as a whole';
+  my %b = map { my $x = $_; utf8::encode($x); ( $_ => $x ) } $png64, $url, 'see '.$url;
+  my $entry = sub { my ( $kind, $text, @path ) = @_;
+    return { path => \@path, kind => $kind, sha256 => Digest::SHA::sha256_hex( $b{$text} ), bytes => length $b{$text} } };
+  is_deeply $rep->{redacted}, { calls => [
+    $entry->( 'base64-like', $png64, 0, 'args', 'content' ),
+    $entry->( 'data-url', $url, 2, 'args', 'image_url' ),
+    $entry->( 'base64-like', $png64, 2, 'args', 'opts', 'list', 1 ),
+    $entry->( 'base64-like', $png64, 3, 'args', 'source', 'data' ),
+    $entry->( 'data-url', 'see '.$url, 4, 'args' ),
+  ] }, 'redacted.calls: path into calls, kind, sha256 and bytes, in call order';
+  is $rep->{status}, 'uncertain', 'the status stays';
+  is $CLASS->from_json( $r->to_json )->to_json, $r->to_json, 'reads back unchanged';
+
+  # with the transcript switch both are named, each under its own field
+  my $both = $CLASS->new( with_transcript => 1 );
+  my %with = run_args();
+  $with{results}[0]{calls} = $calls;
+  $with{results}[0]{transcript} = [ { role => 'user', content => $png64 } ];
+  $both->add_run(%with);
+  is_deeply [ sort keys %{ $both->runs->[0]{cases}[0]{repetitions}[0]{redacted} } ], [qw( calls transcript )],
+    'with a transcript: redacted.calls and redacted.transcript side by side';
+
+  # handed in again (resume): the redactions stay, with or without the switch
+  my $taken = $r->runs->[0]{cases}[0]{repetitions}[0];
+  for my $switch ( 0, 1 ) {
+    my $again = $CLASS->new( with_transcript => $switch );
+    $again->add_run( run_args( results => [ { %$taken, case_id => 'alpha-01' } ] ) );
+    my $ar = $again->runs->[0]{cases}[0]{repetitions}[0];
+    is_deeply $ar->{redacted}, $taken->{redacted}, 'handed in again (switch '.$switch.'): the redactions stay';
+    is_deeply $ar->{calls}, $taken->{calls}, '... and the calls as they were';
+  }
+  my $taken_both = $both->runs->[0]{cases}[0]{repetitions}[0];
+  my $off = $CLASS->new;
+  $off->add_run( run_args( results => [ { %$taken_both, case_id => 'alpha-01' } ] ) );
+  is_deeply $off->runs->[0]{cases}[0]{repetitions}[0]{redacted}, { calls => $taken_both->{redacted}{calls} },
+    'without the switch the transcript\'s redactions go, the calls\' stay';
+
+  # what a file holds is still checked on read
+  my $doc = $json->decode( $r->to_json );
+  $doc->{runs}[0]{cases}[0]{repetitions}[0]{calls}[0]{args}{content} = $png64;
+  ok !eval { $CLASS->from_json( $json->encode($doc) ); 1 }, 'a base64 argument in a file is still refused on read';
+  like $@, qr/calls\[0\]\.args\.content holds base64/, '... with the path';
+  $doc = $json->decode( $r->to_json );
+  $doc->{runs}[0]{cases}[0]{repetitions}[0]{redacted}{calls}[0]{kind} = 'other';
+  ok !eval { $CLASS->from_json( $json->encode($doc) ); 1 }, 'an unknown redaction kind does not read';
+  $doc = $json->decode( $r->to_json );
+  $doc->{runs}[0]{cases}[0]{repetitions}[0]{redacted}{calls}[0]{path} = [ 0, { x => 1 } ];
+  ok !eval { $CLASS->from_json( $json->encode($doc) ); 1 }, 'a path segment that is not an index or key does not read';
+};
+
+subtest 'transcript: a tool argument named image_url and a base64-like key (k137)' => sub {
+  my $png64 = 'iVBORw0KGgo' . ( 'A' x 2000 );
+  my $key   = 'QUJD' x 300;
+  my $url   = 'data:image/png;base64,iVBORw0KGgo=';
+  my %args = run_args();
+  $args{results}[0]{transcript} = [
+    { role => 'assistant', content => [
+      { type => 'tool_use', id => 't1', name => 'fetch', input => { image_url => $url } },
+      { type => 'tool_use', id => 't2', name => 'store', input => { $key => $png64 } },
+      { type => 'tool_use', id => 't3', name => 'store', input => { $key => 'plain' } },
+    ] },
+  ];
+  my $r = $CLASS->new( with_transcript => 1 );
+  ok eval { $r->add_run(%args); 1 }, 'the run is not refused' or diag $@;
+  my $rep = $json->decode( $r->to_json )->{runs}[0]{cases}[0]{repetitions}[0];
+  my $parts = $rep->{transcript}[0]{content};
+  is_deeply $parts->[0]{input}, { image_url => undef }, 'a plain argument named image_url: its data: URL is null';
+  is_deeply $parts->[1]{input}, { $key => undef }, 'under a base64-like key: the value is null, the key stays';
+  is_deeply $parts->[2]{input}, { $key => 'plain' }, 'a base64-like key over a plain value stays as it is';
+  my %b = map { my $x = $_; utf8::encode($x); ( $_ => $x ) } $png64, $url;
+  is_deeply $rep->{redacted}{transcript}, [
+    { path => [ 0, 'content', 0, 'input', 'image_url' ], kind => 'data-url',
+      sha256 => Digest::SHA::sha256_hex( $b{$url} ), bytes => length $b{$url} },
+    { path => [ 0, 'content', 1, 'input', $key ], kind => 'base64-like',
+      sha256 => Digest::SHA::sha256_hex( $b{$png64} ), bytes => length $b{$png64} },
+  ], 'both named by their path, the key a path segment like any other';
+  is $CLASS->from_json( $r->to_json )->to_json, $r->to_json, 'reads back unchanged';
+};
+
 subtest 'base64-like diff side is redacted without dropping later cases' => sub {
   my %args = run_args();
   $args{results}[0]{diff} = [
@@ -389,7 +499,6 @@ subtest 'base64 redaction: both sides, read back, and what stays refused' => sub
   my @still = (
     [ 'data: URL in a diff side', sub { $_[0]{results}[0]{diff} = [ { path => 'p', before => 'data:image/png;base64,iVBO' } ] } ],
     [ 'base64 inside a structured diff side', sub { $_[0]{results}[0]{diff} = [ { path => 'p', after => [$b64] } ] } ],
-    [ 'base64 in call args', sub { $_[0]{results}[0]{calls}[0]{args}{blob} = $b64 } ],
     [ 'base64 in a rule reason', sub { $_[0]{results}[0]{rules}[0]{reason} = $b64 } ],
   );
   for my $case (@still) {

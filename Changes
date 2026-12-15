@@ -193,6 +193,11 @@ Revision history for Langertha-Holmgang
     redacted.transcript with its path, kind, sha256 and bytes instead of
     refusing the report. Without the switch every transcript is null.
     Report::merge takes a null transcript as the other report's
+  - Report: a text in a call's arguments that holds a data: URL or looks
+    like raw base64 becomes null, the repetition names it under
+    redacted.calls (path, kind, sha256, bytes); the run keeps its results.
+    A tool argument named like a provider image field is no longer refused,
+    in the arguments and in a kept transcript.
 
 0.002    2026-11-19 18:21:03Z
   - cpanfile declares the core modules the code loads but did not list:

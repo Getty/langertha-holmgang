@@ -189,3 +189,18 @@ refused. A resumed repetition keeps its redactions; without the switch it keeps 
 transcript nor redactions. `Report::merge` takes a `null` transcript on one side as the other
 side's, with its `redacted.transcript`; two different transcripts still differ. A new optional
 field, so `holmgang_report` stays 1. Tool arguments (`calls[].args`) are not redacted yet.
+
+**Amendment 2026-12-15 (k137).** Chosen by the worker. A text in a call's arguments
+(`calls[].args`) that holds a `data:` URL or is one text looking like raw base64 becomes
+`null`; the repetition's `redacted` gains `"calls": [ { "path": [ <call index>, "args",
+<index or key>, … ], "kind", "sha256", "bytes" } ]`, one entry per text in call order,
+named after the repetition field the path leads into, as `answer` and `transcript` are. It is
+kept whether or not the transcript is, and a resumed repetition keeps it. `Report::merge`
+compares it as part of the repetition. Arguments are the model's own data, not a provider's
+image block: inside them a hash is not refused for its keys alone (`source`, `inline_data`,
+`b64_json`), but their texts still are, on read too. In a kept transcript only OpenAI's content
+part (`type` `image_url` or `input_image`) counts as an `image_url` block; a plain tool
+argument named `image_url` is redacted like any other text. The `path` segments of
+`redacted.transcript` and `redacted.calls` are list positions and keys and are not tested as
+texts, as keys anywhere in the report are not. A new optional field, so `holmgang_report`
+stays 1.

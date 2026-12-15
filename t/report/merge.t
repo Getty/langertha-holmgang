@@ -130,6 +130,48 @@ subtest 'a report without transcripts merges with one that has them (k119)' => s
   ok !eval { $CLASS->merge( $with, $other ); 1 }, 'two different transcripts still differ';
 };
 
+subtest 'redacted tool arguments merge like the rest of a repetition (k137)' => sub {
+  my $blob = 'QUJD' x 300;
+  my $built = sub {
+    my ( %o ) = @_;
+    my $r = $CLASS->new( started_at => '2026-11-04T10:00:00Z', with_transcript => $o{transcript} ? 1 : 0 );
+    $r->add_run(
+      target  => { label => 'mock-a', engine => 'Virtual', model => 'mock-1', url => undef },
+      variant => { name => 'plain', settings => {} },
+      suite   => { id => 'demo-suite', version => '1', topic => 'netz', digest => 'd1' },
+      repeat  => 3, status => 'complete', error => undef,
+      cases   => [ { case_id => 'c-1', title => 'T c-1', tags => [], weight => 1 } ],
+      results => [ map { +{ case_id => 'c-1', repetition => $_, status => 'passed',
+        turns => [ { input_tokens => 10, duration_ms => 5, calls => 1 } ],
+        calls => [ { tool => 'write_file', args => { path => '/srv/b', content => $o{body} // $blob }, succeeded => 1 } ],
+        transcript => [ { role => 'user', content => 'Store it.' }, { role => 'assistant', content => $blob } ] } } @{ $o{reps} } ],
+    );
+    return $CLASS->from_json( $r->finish('2026-11-04T11:00:00Z')->to_json );
+  };
+  my $bare = $built->( reps => [ 1, 2 ] );
+  my $with = $built->( reps => [ 1, 2 ], transcript => 1 );
+  my $later = $built->( reps => [3] );
+  is_deeply [ map { [ sort keys %{ $_->{redacted} } ] } @{ $with->runs->[0]{cases}[0]{repetitions} } ],
+    [ ( [qw( calls transcript )] ) x 2 ], 'the input carries both redactions';
+
+  my $twice = $CLASS->merge( $bare, $bare );
+  is $twice->to_json, $bare->to_json, 'the same file twice counts once, the redaction once';
+  for my $pair ( [ $bare, $with ], [ $with, $bare ] ) {
+    my $m = eval { $CLASS->merge(@$pair) };
+    ok $m, 'with and without transcript merge' or diag $@;
+    next unless $m;
+    is_deeply [ map { $_->{redacted} } @{ $m->runs->[0]{cases}[0]{repetitions} } ],
+      [ ( $with->runs->[0]{cases}[0]{repetitions}[0]{redacted} ) x 2 ], '... the calls\' and the transcript\'s redactions both kept';
+    is $CLASS->from_json( $m->to_json )->to_json, $m->to_json, '... and round-trips';
+  }
+  my $all = $CLASS->merge( $bare, $later );
+  is_deeply reps( $all, 'c-1' ), [qw( 1:passed 2:passed 3:passed )], 'repetitions from two files join';
+  is_deeply [ map { $_->{redacted}{calls}[0]{path} } @{ $all->runs->[0]{cases}[0]{repetitions} } ],
+    [ ( [ 0, 'args', 'content' ] ) x 3 ], '... each with its redaction';
+  my $other = $built->( reps => [1], body => 'QUJE' x 300 );
+  ok !eval { $CLASS->merge( $bare, $other ); 1 }, 'two different redacted bodies still differ (by sha256)';
+};
+
 subtest 'different targets stay apart' => sub {
   my $a = report( results => [ [ 'c-1', 1, 'passed' ] ] );
   my $b = report( label => 'mock-b', results => [ [ 'c-1', 1, 'failed' ] ], cases => [ 'c-1', 'c-2' ] );
