@@ -1,0 +1,28 @@
+---
+claimed_at: 2026-12-15T03:14:53Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T03:14:53Z
+created: 2026-12-09T17:29:18Z
+id: 110
+priority: medium
+started: 2026-12-15T02:37:54Z
+status: done
+tags:
+- simulator
+title: 'Redis simulator: KEYS, SCAN/--scan, type-specific reads, COMMAND, EVAL, redis-server
+  with a config file'
+updated: 2026-12-15T03:14:53Z
+---
+
+redis-cli covers server administration (INFO, CONFIG, SLOWLOG, ROLE, ...) and a small string store. Gaps are KEYS pattern, SCAN cursor [MATCH] [COUNT] and --scan --pattern (one key per line), RANDOMKEY, STRLEN, LLEN and other list/hash/set reads, OBJECT idletime|encoding, COMMAND COUNT|INFO, EVAL, -i interval, --bigkeys and -x (last argument from stdin). redis-server /path/to/test.conf is also a gap; it is a common way to check a configuration and fails with the real parse error, e.g. "Bad directive or wrong number of arguments". Code: Sim/Linux/Redis.pm ("Anything else is a simulation gap"). Test idea: a store with a few keys of different types; --scan --pattern 'sess:*' and KEYS 'sess:*' print the same set; LLEN on a list returns its length, on a string WRONGTYPE; redis-server with a file holding one unknown directive prints the real error and exits 1.
+
+2026-12-15 02:52 sim-worker: started in worktree k110-redis. Probed redis:7.0.15 (the version the simulator reports) in a throwaway container: KEYS/SCAN/--scan, typed reads, WRONGTYPE, OBJECT ENCODING thresholds (7.0: list quicklist, hash listpack<=512/64, set intset<=512, zset listpack<=128/64, string int/embstr<=44/raw), COMMAND COUNT = 240, 240 top-level commands, redis-cli option table and 'Unrecognized option' error, redis-server FILE errors (FATAL block on stderr, exit 1; 'wrong number of arguments', 'Invalid save parameters', enum/port range messages). A valid file starts the server (foreground, or daemonize yes: exit 0 silently) -> stays sim_gap; a missing file prints pid+timestamp -> sim_gap.
+
+2026-12-15 03:06 sim-worker: implemented in worktree k110-redis (branch k110-redis, uncommitted). Redis.pm: typed store data (string / list / hash / {set:[..]} / {zset:{m:score}}), KEYS/SCAN/--scan (Redis glob, sorted keys, cursor = position), RANDOMKEY (0/1 key; else gap), STRLEN, TYPE, L*/H*/S*/Z* reads incl. WRONGTYPE and arity errors, OBJECT ENCODING, COMMAND COUNT 240; LPUSH/RPUSH/HSET now write real lists/hashes; REAL_CMD = all 240 commands of 7.0.15; redis-cli option table (Unrecognized option, -x, -r, -i, -c, -v); TTY formatter pads indexes and nests like redis-cli; parse_conf knows all 7.0.15 directives + arity + 'Invalid save parameters' + port range; enum orders fixed. RedisService: redis-server FILE prints the FATAL block, exit 1. Gaps kept: valid file, missing file, include, EVAL/FUNCTION, OBJECT IDLETIME/FREQ/REFCOUNT, COMMAND INFO/LIST/DOCS, ZRANGE BYSCORE/BYLEX/LIMIT, --bigkeys and other real options, -r <0 or >10000, listing when data does not cover the db. Tests: new t/sim/redis_reads.t red 112/137 -> green; prove -lr t/sim/ 63 files 2269 tests PASS.
+
+2026-12-15 03:06 Also found (not changed): (1) DEL counts a key whose value is the string 0 as not deleted (grep on the deleted value's truth). (2) the simulator accepts redis-cli -a<password> glued; real 7.0 rejects it with 'Unrecognized option' - kept so existing reference solutions keep loading. (3) data ignores -n for GET/SET (one store for all databases); KEYS/SCAN check coverage per database through keys.dbN.
+
+2026-12-15 03:14 Commit 6878639 (rebased auf 4614584); Vollsuite grün: Files=123, Tests=4200, PASS; übersprungen nur die drei Env-Dateien. Wartet auf ff-Merge. Drift (DEL "0", -n, -a<pw>) in k123.
+
+2026-12-15 03:14 Commit 6878639 auf main (ff); Vollsuite grün 123/4200; Drift in k123
