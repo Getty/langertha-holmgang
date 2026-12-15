@@ -1,0 +1,23 @@
+---
+claimed_at: 2026-12-15T01:29:17Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T01:29:17Z
+created: 2026-12-03T05:31:29Z
+id: 90
+priority: medium
+started: 2026-12-15T01:05:53Z
+status: done
+tags:
+- wish
+title: 'Report: keep the model''s final answer per repetition'
+updated: 2026-12-15T01:29:17Z
+---
+
+The runner knows the last text the model sent, but the batch drops it before the report is written, and the transcript switch is not wired to the batch or the CLI. Wish: one field per repetition with the final answer (cut to a maximum length, null otherwise), independent of the full transcript. Use: check whether a model reports success on a case it did not pass. Done when the field is in the JSON report and covered by a test with a mock target.
+
+2026-12-15 01:10 Worker: red tests written in worktree k90-final-answer (t/report/build.t, t/report/merge.t, t/batch.t subtests 'final answer per repetition'). Red: repetition has no answer field, Report has no answer_max_length, an older report's repetition without the answer does not merge with a newer one. Plan: field 'answer' on the repetition (same name as the runner's result key), cut at 2000 chars like errors, redacted like k94 when base64-like or a data: URL (repetition 'redacted.answer'), optional on read.
+
+2026-12-15 01:15 Worker: green in worktree k90-final-answer. Repetition field 'answer' (the runner's own key): final text, cut at Report->answer_max_length = 2000 characters (same as error_max_length), null without one (error, turn limit), empty stays empty; kept independent of the transcript switch. A cut answer that holds a data: URL or is base64-like becomes null, repetition gains optional 'redacted.answer' {kind base64-like|data-url, sha256, bytes of the text as sent}; the run is not refused. Read: 'answer' optional (older reports read null); merge: null answer/redacted take the other report's value; resume carries a redaction through add_run. Batch no longer drops the answer. Targeted: prove -lr t/report/ t/batch*.t t/runner.t t/cli/ -> 14 files, 498 tests, PASS. Also found (not in scope): (1) Report->with_transcript is never set by Batch or CLI, so transcript is always null there; (2) if it were on, a model text with a data: URL or base64 in the transcript would refuse the whole report, the k94 failure mode -- the transcript needs the same treatment before the switch is wired.
+
+2026-12-15 01:29 Commit b5eeca0 auf main; Transcript-Schalter als k119
