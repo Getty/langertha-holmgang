@@ -1,0 +1,26 @@
+---
+claimed_at: 2026-12-15T00:14:00Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T00:14:00Z
+created: 2026-12-03T06:06:07Z
+id: 94
+priority: high
+started: 2026-12-12T20:57:10Z
+status: done
+tags:
+- wish
+title: 'Run: a base64-like value in the end state discards the whole report; no way
+  to omit temperature for a target'
+updated: 2026-12-15T00:14:00Z
+---
+
+Two things met in a run against a hosted API. (1) A run over several suites ended with exit 2 and the message that a diff holds base64 content; every case after that point was missing from the written report although the cases had run. Wish: keep the report, mark or redact the one value, and name the case. (2) Some hosted models reject any temperature other than their default with a 400, and the run always sends the suite's temperature. Wish: a variant setting that omits temperature (and other sampling parameters) for a target, or a per-model rule in the engine layer; today the only way is a variant that sets the provider default, which changes the measurement.
+
+2026-12-14 23:57 Worker: both new subtests confirmed red before production. t/batch.t 'variants: omit temperature uses the provider default' dies in Target::check_variant with 'variant.omit: unknown setting'. t/report/build.t 'base64-like diff side is redacted without dropping later cases' dies in Report with 'diff[0].before holds base64 content'. Both abort their file, so later subtests do not run.
+
+2026-12-15 00:01 Worker: (a) Report redaction implemented in Report.pm: add_run passes each result's diff through _redact_diff; a before/after side that is one text matching the existing base64 test (1024+ chars of the base64 alphabet) becomes null and the entry gets redacted.{side} = { kind base64-like, sha256 of the UTF-8 bytes, bytes }. The change spec gained the optional, omitted-when-absent field redacted, validated on read (kind enum, sha256, bytes). Base64 inside a structured diff side, data: URLs and base64 anywhere else stay refused. (b) Target: variant setting omit (allowlist temperature), sorted and deduplicated, empty list names nothing; refused with temperature in the same variant and on an engine with has_temperature; new attribute Target->omit, set by for_variant, applied in _one_turn_f after case and variant options are combined. t/batch.t and t/report/build.t green; extra report subtest added for both sides, read-back and what stays refused.
+
+2026-12-15 00:06 Worker: CLI needed no parser change; _pairs already JSON-decodes values, so --variant 'name:omit=["temperature"]' arrives as a list. An unnamed variant is named omit=["temperature"] by the existing rendering. Tests added: t/cli/batch.t (JSON list, naming, non-list, unknown member, omit+temperature, temperature=null names nothing, temperature=omit refused), t/target.t (omit off the wire after the variant, for_variant, constructor, empty list). POD: Target, Report (IMAGES), Batch, bin/holmgang. Targeted run green: prove -lr over t/batch.t t/batch_dead_target.t t/report/ t/target.t t/target_retry.t t/cli/ t/mock_context_window.t t/vision_check.t t/runner.t t/00-load.t, 19 files, 571 tests, PASS; t/no_private_names.t PASS. Full suite left to the reviewer. Open: (1) base64 inside a structured diff side (a list value) is still refused - ADR defines the redaction only for a text; (2) CONTEXT.md variant row does not name omit yet (main's lane); (3) an empty omit list is dropped as naming nothing - worker's choice, consistent with check_variant's empty values.
+
+2026-12-15 00:13 Commit e848619 auf main
