@@ -1,0 +1,28 @@
+---
+claimed_at: 2026-12-15T02:37:16Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T02:37:01Z
+created: 2026-12-09T17:28:53Z
+id: 107
+priority: medium
+started: 2026-12-15T01:42:45Z
+status: done
+tags:
+- simulator
+title: 'Alertmanager simulator: amtool with global flags before the subcommand, config
+  show/receivers, --version'
+updated: 2026-12-15T02:37:16Z
+---
+
+amtool --alertmanager.url=... silence query (global flag first, the usual order) is a gap; only the order with the flag after the subcommand is read. amtool config show (prints the running configuration as YAML), amtool config receivers, amtool alert with flags, --version / version, --help and silence add --help are gaps too. The real tool accepts global flags at any position, prints its version block and its help text. config routes show/test already works. Code: Sim/Linux/Monitoring.pm amtool (subcommand only from the first word). Test idea: the same silence query with the flag before and after the subcommand gives the same table; config show returns the YAML the running Alertmanager loaded; --version exits 0.
+
+2026-12-15 00:10 Restbefunde aus k82 (amtool 0.28.1 im netzlosen Wegwerf-Container belegt): check-config schreibt real 'Checking ...  SUCCESS' in eine Zeile, die Simulation in zwei; alert query und silence query ignorieren Matcher-Argumente und Kurzflags wie -s und liefern ungefilterte Listen; silence add legt bei manchen Fehlern silences = [] an (Zustandsänderung bei Fehlschlag); silence import/update, alert add und config routes haben keine Flag-Tabelle, ein unbekanntes Flag ist dort ein Gap statt der echten Fehlermeldung. Globale Flags vor dem Unterbefehl liest amtool seit k82 überall.
+
+2026-12-15 01:53 sim-worker: Worktree k107-amtool vom lokalen main. Real belegt (amtool/alertmanager 0.28.1, netzloser Wegwerf-Container mit eigenem Alertmanager): --version-Block, version = 'expected command but got "version"', --help/-h/help/bare = Hilfe der erreichten Befehlsebene (Parse-Fehler vor --version vor --help), config = config show = YAML von Config.String() mit allen Vorgaben (global-Block, continue, Dauern 90m->1h30m, 24h->1d, Matcher sortiert, webhook url <secret>), config receivers = 'unexpected receivers'; alert query: Matcher auf Labels (fehlend = leer), erstes nacktes Argument = alertname, -s nur stummgeschaltete, -a -s beide, ohne Auswahl aktiv; silence query: Filter trifft nur einen gleichen Matcher (Name, Operator, Wert) der Silence; Kurzflags je Befehl, unbekannt = unknown short flag; check-config 'Checking f  SUCCESS'/'  FAILED: e' auf einer Zeile, am Ende 'failed to validate N file(s)', fehlende Datei = path 'f' does not exist. Globale Flags vor dem Befehl: mit Test bestaetigt (gruen ohne Aenderung). Roter Test t/sim/amtool_commands.t steht (133/282 rot).
+
+2026-12-15 02:02 sim-worker: umgesetzt im Worktree k107-amtool (nicht committet). Sim/Linux/Monitoring.pm: Kurzflags je Befehl (gebuendelt, Wert angehaengt), Flag-Tabellen fuer alert add, silence import/update, config show, config routes show/test; unbekannter Befehl = expected command; --version-Block; Hilfe-Texte von amtool 0.28.1 (16 Befehle, aus echter Ausgabe erzeugt und byte-gleich geprueft); config [show] aus der laufenden Konfiguration mit Vorgaben (Teilmenge: global.resolve_timeout, route, inhibit_rules ohne *_match_re, receivers mit name/webhook nur url, templates; sonst Gap) - gegen echtes config show einer zweiten Testkonfiguration byte-gleich; config receivers/show ARG = unexpected; alert/silence query filtern mit Matchern wie amtool+API, spaeteres nacktes Argument = echter 400-Fehler; alert query -s/-a; check-config einzeilig, Zusammenfassung, fehlender Pfad. Bugs: silence add/query legten silences = [] an (jetzt nur beim Anlegen); silence add nahm jedes nackte Argument als alertname (echt nur das erste, sonst bad matcher format - Zustandsaenderung bei echtem Fehlschlag); Meldung Ende vor Beginn ist real 'silence cannot start after it ends'. Tests: neu t/sim/amtool_commands.t (vorher 133/282 rot, jetzt gruen); amtool_global_option_form.t: check-config-Erwartung auf einzeilig, Gap-Beispiel --silenced -> --inhibited (jetzt modelliert). prove -lr t/sim/: 60 Dateien, 2250 Tests, PASS. Offen (nicht geaendert, Drift): Tabellenformat von alert query (echt: tabwriter mit Spalte State, dynamische Breiten) und silence query (echt: Matcher in Anfuehrungszeichen, dynamische Breiten); alert query braucht in der Sim keine URL und prueft nicht, ob der Alertmanager laeuft; silence-Verbindungsfehler ohne 'amtool: error:' und ohne Adresse (echt: amtool: error: Post "URL/api/v2/silences": dial tcp [::1]:9093: connect: connection refused); --start-Parsefehler endet real mit 'cannot parse "" as "T"' o.ae.; check-config zaehlt Templates immer 0; config routes show ARG ist Gap statt unexpected.
+
+2026-12-15 02:11 Commit c1c6a27 (rebased auf 86ae54a); Vollsuite grün: Files=121, Tests=4130, PASS; übersprungen nur die drei Env-Dateien. Wartet auf ff-Merge.
+
+2026-12-15 02:37 Commit c1c6a27 auf main (ff); Vollsuite grün 121/4130; Restpunkte in k121
