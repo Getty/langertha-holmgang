@@ -1,0 +1,14 @@
+---
+class: standard
+created: 2026-12-15T06:40:47Z
+id: 139
+priority: low
+status: backlog
+tags:
+- report
+title: 'Report: target engine options in the run, resume takes over unchanged cases
+  by their case digest'
+updated: 2026-12-15T06:40:47Z
+---
+
+Leftovers from k98. (1) The report could name the target's engine options (k98 card: optional) - needs a check that no secret (key, token, header) goes in, through Target::scrub or an allowlist. (2) Resume refuses any changed suite digest; with cases[].digest it could take over the results of unchanged cases and replay only the changed ones. Both are new behaviour; describe in ADR 0006/0005 what is built. Code: Report.pm, Batch.pm.
