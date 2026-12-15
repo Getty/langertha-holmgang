@@ -1,0 +1,15 @@
+---
+class: standard
+created: 2026-12-15T08:29:17Z
+id: 145
+priority: low
+status: backlog
+tags:
+- simulator
+- bug
+title: 'Alertmanager simulator: GET /api/v2/silences order and updatedAt, equal-time
+  ties'
+updated: 2026-12-15T08:29:17Z
+---
+
+Leftovers from k136 (Alertmanager 0.28.1): GET /api/v2/silences over wget or curl lists silences in creation order, real Alertmanager sorts them as amtool silence query -q does (active by end, pending by start, expired latest end first); updatedAt is the start time, real is the last change (e.g. the expiry time). Ties: the simulated clock steps by seconds, so equal end or start times fall back to creation order where the real sort guarantees none. Go escaping of invalid UTF-8 in duration errors is not modelled. Code: Sim/Linux/Monitoring.pm.
