@@ -102,9 +102,14 @@ subtest 'Passwort, Start, Sicherung' => sub {
     sh('systemctl restart redis-server');
     is( $R->()->{keys}{db0}, 1000, 'Neustart ohne moegliche Sicherung: Ungesichertes ist weg' );
     is( $R->()->{lost}, 200, '... lost zaehlt es' );
-    is( sh('redis-cli SET probe 1'), 'OK', 'danach (Sicherung wieder moeglich) SET' );
+    # der Bestand kennt keinen der 1000 Schluessel: ob es probe gibt, weiss nur die Luecke
+    my ( $so, $sok, $sgap ) = sh('redis-cli SET probe 1');
+    ok( $sgap && !$sok && $so eq '', 'danach (Sicherung wieder moeglich) kein MISCONF: SET auf einen unbekannten Schluessel ist eine Luecke' );
+    is( $R->()->{keys}{db0}, 1000, '... Schluesselzahl unveraendert' );
+    $R->()->{data} = { probe => '0' };    # ein Schluessel, den der Bestand kennt
+    is( sh('redis-cli SET probe 1'), 'OK', 'SET auf einen bekannten Schluessel' );
     is( sh('redis-cli GET probe'), '"1"', 'GET' );
-    is( $R->()->{keys}{db0}, 1001, '... zaehlt den Schluessel' );
+    is( $R->()->{keys}{db0}, 1000, '... ein vorhandener Schluessel zaehlt nicht neu' );
 
     fresh();
     $state->{cache}{files}{'/etc/redis/redis.conf'}{content} .= "maxmemory-polcy allkeys-lru\n";

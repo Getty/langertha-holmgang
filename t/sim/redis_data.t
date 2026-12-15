@@ -7,7 +7,7 @@ use lib "$FindBin::Bin/../lib";
 use Test::More;
 use JSON::MaybeXS ();
 
-use Holmgang::TestSim qw( run_command clone );
+use Holmgang::TestSim qw( run_command clone need_parts );
 
 # Der Bestand (data) des Redis-Simulators, wie Redis 7.0.15 antwortet.
 # Behauptet wird: DEL zaehlt jeden vorhandenen Schluessel als geloescht, auch
@@ -16,9 +16,15 @@ use Holmgang::TestSim qw( run_command clone );
 # FLUSHALL und FLUSHDB leeren den Bestand mit; INCR, INCRBY, DECR und DECRBY
 # rechnen nur mit ganzen Zahlen und melden sonst den Fehler von Redis; kennt
 # der Bestand die Datenbank nicht ganz, ist ein Zugriff auf einen Schluessel
-# ausserhalb des Bestands eine Luecke; redis-cli -n liest die Nummer wie atoi
+# ausserhalb des Bestands eine Luecke - lesend wie schreibend, Fehler in den
+# Argumenten bleiben Fehler; redis-cli -n liest die Nummer wie atoi
 # und waehlt eine Datenbank ausserhalb von databases nicht (SELECT scheitert,
-# der Befehl laeuft auf Datenbank 0).
+# der Befehl laeuft auf Datenbank 0); SET NX/XX/GET und die Ablaufzeit wie
+# Redis; FLUSHALL/FLUSHDB nehmen nur ASYNC|SYNC, FLUSHALL sichert mit
+# Sicherungspunkten sofort; GET/EXISTS/TTL/TYPE pruefen die Stelligkeit, EXISTS
+# zaehlt jeden genannten Schluessel; ein gescheitertes AUTH von redis-cli (auch
+# der leere Benutzer aus redis://:pw@) meldet den Fehler und der Befehl laeuft
+# ohne Anmeldung auf Datenbank 0.
 
 binmode Test::More->builder->$_, ':encoding(UTF-8)' for qw(output failure_output todo_output);
 
@@ -293,6 +299,201 @@ subtest 'redis-cli -n wie redis-cli 7.0' => sub {
   is( sh('redis-cli -n 0 PING'), '(error) NOAUTH Authentication required.', '-n 0 waehlt nicht' );
   is( sh('redis-cli -n 16 -a pw --no-auth-warning PING'), sprintf( $NODB, 16 ) . "\nPONG", 'mit Passwort: Bereich' );
   is( sh('redis-cli -n 1 -a pw --no-auth-warning PING'), 'PONG', 'mit Passwort: Datenbank 1' );
+};
+
+my $SYNTAX = '(error) ERR syntax error';
+sub arity { "(error) ERR wrong number of arguments for '$_[0]' command" }
+
+subtest 'unvollstaendiger Bestand: Schreiben auf einen unbekannten Schluessel ist eine Luecke' => sub {
+  fresh();
+  R()->{keys}{db0} = 50;
+  for my $cmd ( 'SET other 1', 'SETEX other 10 v', 'SET other 1 NX', 'SET other 1 XX', 'SET other 1 GET', 'SET other 1 EX 10',
+    'HSET other f v', 'LPUSH other a', 'RPUSH other a', 'INCR other', 'INCRBY other 2', 'DECR other', 'DECRBY other 2',
+    'EXPIRE other 10' ) {
+    gap_ok( "redis-cli $cmd", $cmd );
+  }
+  is( R()->{keys}{db0}, 50, '... Schluesselzahl unveraendert' );
+  ok( !exists R()->{data}{other}, '... nichts im Bestand' );
+  is( R()->{rdb_changes} // 0, 0, '... keine Aenderung gezaehlt' );
+
+  # Fehler, die Redis vor dem Nachschlagen meldet, bleiben Fehler
+  is( sh('redis-cli INCRBY other abc'), $NOTINT, 'INCRBY mit Text: der Schritt wird zuerst geprueft' );
+  is( sh('redis-cli DECRBY other -9223372036854775808'), '(error) ERR decrement would overflow', 'DECRBY mit dem Minimum' );
+  is( sh('redis-cli SET other v NX XX'), $SYNTAX, 'SET NX XX: Syntaxfehler' );
+  is( sh('redis-cli SET other v EX 0'), q{(error) ERR invalid expire time in 'set' command}, 'SET EX 0' );
+  is( sh('redis-cli HSET other f'), arity('hset'), 'HSET ohne Wert' );
+
+  # ein bekannter Schluessel ist bekannt
+  is( sh('redis-cli SET shared 5'), 'OK', 'SET auf einen bekannten' );
+  is( sh('redis-cli INCR shared'), '(integer) 6', 'INCR auf einen bekannten' );
+  is( sh('redis-cli SET shared 7 GET'), '"6"', 'SET GET auf einen bekannten' );
+  is( sh('redis-cli SET shared 8 NX'), '(nil)', 'SET NX auf einen bekannten' );
+  is( sh('redis-cli EXPIRE shared 10'), '(integer) 1', 'EXPIRE auf einen bekannten' );
+  is( R()->{keys}{db0}, 50, '... Schluesselzahl unveraendert' );
+
+  fresh();    # in einer anderen Datenbank gilt deren Bestand
+  R()->{keys}{db1} = 3;
+  gap_ok( 'redis-cli -n 1 SET k v', 'Datenbank 1 mit drei Schluesseln ohne Bestand: SET ist eine Luecke' );
+  is( sh('redis-cli SET k v'), 'OK', 'Datenbank 0 ist ganz bekannt' );
+  is( R()->{keys}{db0}, 2, '... zaehlt dort' );
+};
+
+subtest 'SET NX, XX, GET und die Optionen wie Redis 7.0' => sub {
+  fresh();
+  sh('redis-cli RPUSH l a');
+  my $n = R()->{keys}{db0};
+  is( sh('redis-cli SET shared x NX'), '(nil)', 'NX auf einen vorhandenen: nil' );
+  is( sh('redis-cli GET shared'), '"zero"', '... Wert bleibt' );
+  is( sh('redis-cli SET neu x XX'), '(nil)', 'XX auf einen fehlenden: nil' );
+  is( sh('redis-cli EXISTS neu'), '(integer) 0', '... nicht angelegt' );
+  is( R()->{keys}{db0}, $n, '... Schluesselzahl unveraendert' );
+  is( sh('redis-cli SET neu x nx'), 'OK', 'nx (klein) auf einen fehlenden: gesetzt' );
+  is( R()->{keys}{db0}, $n + 1, '... zaehlt' );
+  is( sh('redis-cli SET shared y XX'), 'OK', 'XX auf einen vorhandenen' );
+  is( sh('redis-cli SET shared z GET'), '"y"', 'GET: der alte Wert' );
+  is( sh('redis-cli GET shared'), '"z"', '... und gesetzt' );
+  is( sh('redis-cli SET shared w NX GET'), '"z"', 'NX GET auf einen vorhandenen: alter Wert, nicht gesetzt' );
+  is( sh('redis-cli GET shared'), '"z"', '... Wert bleibt' );
+  is( sh('redis-cli SET fehlt v GET'), '(nil)', 'GET auf einen fehlenden: nil' );
+  is( sh('redis-cli GET fehlt'), '"v"', '... und gesetzt' );
+  is( sh('redis-cli SET neu2 v XX GET'), '(nil)', 'XX GET auf einen fehlenden: nil' );
+  is( sh('redis-cli EXISTS neu2'), '(integer) 0', '... nicht angelegt' );
+  is( sh('redis-cli SET l x GET'), $WRONGTYPE, 'GET auf einer Liste: WRONGTYPE' );
+  is( sh('redis-cli SET l x NX GET'), $WRONGTYPE, 'NX GET auf einer Liste: WRONGTYPE' );
+  is( sh('redis-cli TYPE l'), 'list', '... bleibt eine Liste' );
+  is( sh('redis-cli SET l x XX'), 'OK', 'XX auf einer Liste ueberschreibt' );
+  is( sh('redis-cli TYPE l'), 'string', '... jetzt Text' );
+  is( sh('redis-cli SET shared v NX NX'), '(nil)', 'dieselbe Option doppelt ist erlaubt' );
+  is( sh('redis-cli SET shared v EX 10 EX 20'), 'OK', '... auch EX doppelt' );
+
+  my $before = $state;
+  $state = clone($state);
+  is( sh('redis-cli SET shared v NX XX'), $SYNTAX, 'NX und XX' );
+  is( sh('redis-cli SET shared v foo'), $SYNTAX, 'unbekannte Option' );
+  is( sh('redis-cli SET shared v EX'), $SYNTAX, 'EX ohne Wert' );
+  is( sh('redis-cli SET shared v EX 10 PX 10'), $SYNTAX, 'EX und PX' );
+  is( sh('redis-cli SET shared v KEEPTTL EX 10'), $SYNTAX, 'KEEPTTL und EX' );
+  is( sh('redis-cli SET shared v EX abc'), $NOTINT, 'EX mit Text' );
+  is( sh('redis-cli SET shared v EX +5'), $NOTINT, 'EX mit Pluszeichen' );
+  is( sh('redis-cli SET shared v EX 0'), q{(error) ERR invalid expire time in 'set' command}, 'EX 0' );
+  is( sh('redis-cli SET shared v PX -1'), q{(error) ERR invalid expire time in 'set' command}, 'PX negativ' );
+  is( sh('redis-cli SET shared v EX 9223372036854776'), q{(error) ERR invalid expire time in 'set' command}, 'EX ueber 64 Bit in Millisekunden' );
+  is( sh('redis-cli SET l v EX 0 GET'), q{(error) ERR invalid expire time in 'set' command}, 'die Ablaufzeit vor dem Typ' );
+  is( sh('redis-cli SET'), arity('set'), 'SET ohne Schluessel' );
+  is( sh('redis-cli SET k'), arity('set'), 'SET ohne Wert' );
+  is_deeply( $state, $before, '... keiner der Fehler aendert den Zustand' );
+  $state = $before;
+
+  is( sh('redis-cli SETEX s'), arity('setex'), 'SETEX ohne Zeit' );
+  is( sh('redis-cli SETEX s 10'), arity('setex'), 'SETEX ohne Wert' );
+  is( sh('redis-cli SETEX s abc v'), $NOTINT, 'SETEX mit Text als Zeit' );
+  is( sh('redis-cli SETEX s 0 v'), q{(error) ERR invalid expire time in 'setex' command}, 'SETEX 0' );
+  is( sh('redis-cli EXISTS s'), '(integer) 0', '... nichts angelegt' );
+  is( sh('redis-cli SETEX s 10 v'), 'OK', 'SETEX' );
+  is( sh('redis-cli GET s'), '"v"', '... gesetzt' );
+  is( sh('redis-cli EXPIRE s'), arity('expire'), 'EXPIRE ohne Zeit' );
+  is( sh('redis-cli EXPIRE s abc'), $NOTINT, 'EXPIRE mit Text als Zeit' );
+};
+
+subtest 'FLUSHALL und FLUSHDB nehmen nur ASYNC oder SYNC' => sub {
+  fresh();
+  sh('redis-cli -n 1 SET k v');
+  for my $cmd ( 'FLUSHALL foo', 'FLUSHALL ASYNC SYNC', 'FLUSHALL sync extra', 'FLUSHDB foo', 'FLUSHDB ASYNC SYNC' ) {
+    is( sh("redis-cli $cmd"), $SYNTAX, $cmd );
+  }
+  is( sh('redis-cli GET shared'), '"zero"', '... nichts geleert' );
+  is( sh('redis-cli -n 1 GET k'), '"v"', '... auch nicht in Datenbank 1' );
+  ok( !R()->{flushed}, '... flushed unveraendert' );
+  is( sh('redis-cli FLUSHDB async'), 'OK', 'FLUSHDB async' );
+  is( sh('redis-cli GET shared'), '(nil)', '... geleert' );
+  is( sh('redis-cli FLUSHALL SYNC'), 'OK', 'FLUSHALL SYNC' );
+  is( sh('redis-cli -n 1 GET k'), '(nil)', '... alles geleert' );
+};
+
+subtest 'FLUSHALL sichert mit Sicherungspunkten sofort' => sub {
+  fresh();
+  $state->{cache}{files}{'/etc/redis/redis.conf'}{content} = "bind 127.0.0.1 -::1\nport 6379\nsave 3600 1\n";
+  sh('systemctl restart redis-server');
+  sh('redis-cli SET a 1');
+  sh('redis-cli -n 1 SET b 2');
+  my $last = sh('redis-cli LASTSAVE');
+  is( sh('redis-cli FLUSHALL'), 'OK', 'FLUSHALL' );
+  is_deeply( R()->{saved}, {}, 'Zustand: die Sicherung ist leer' );
+  like( sh('redis-cli INFO persistence'), qr/^rdb_changes_since_last_save:0$/m, '... keine ungesicherten Aenderungen' );
+  isnt( sh('redis-cli LASTSAVE'), $last, '... LASTSAVE neu' );
+  sh('redis-cli SET c 3');
+  is( sh('redis-cli SHUTDOWN NOSAVE'), '', 'SHUTDOWN NOSAVE' );
+  sh('systemctl start redis-server');
+  is( sh('redis-cli DBSIZE'), '(integer) 0', 'nach dem Start: die leere Sicherung, nicht der alte Schluesselzahl' );
+  is( sh('redis-cli -n 1 DBSIZE'), '(integer) 0', '... auch in Datenbank 1' );
+  is( sh('redis-cli GET shared'), '(nil)', '... der alte Schluessel kommt nicht zurueck' );
+
+  fresh();    # ohne Sicherungspunkte sichert FLUSHALL nicht: der Neustart laedt die alte Sicherung
+  is( sh('redis-cli FLUSHALL'), 'OK', 'FLUSHALL mit save ""' );
+  is_deeply( R()->{saved}, { db0 => 1 }, 'Zustand: die alte Sicherung bleibt' );
+  sh('systemctl restart redis-server');
+  is( sh('redis-cli DBSIZE'), '(integer) 1', 'nach dem Neustart: die alte Schluesselzahl' );
+};
+
+subtest 'FLUSHALL: scheitert die Sicherung, bleibt die alte, ohne Fehlerstatus' => sub {
+  my $why = need_parts('+Expectation');
+  plan skip_all => $why if $why;
+  fresh();
+  $state->{cache}{files}{'/etc/redis/redis.conf'}{content} = "bind 127.0.0.1 -::1\nport 6379\nsave 3600 1\n";
+  $state->{cache}{dirs}{'/var/lib/redis'} = { owner => 'root', group => 'root', mode => '0755' };
+  R()->{bgsave_needs} = [ { state => [ 'dirs', '/var/lib/redis', 'owner' ], equals => 'redis' } ];
+  sh('systemctl restart redis-server');
+  is( sh('redis-cli FLUSHALL'), 'OK', 'FLUSHALL antwortet OK' );
+  is_deeply( R()->{saved}, { db0 => 1 }, 'Zustand: die alte Sicherung bleibt' );
+  like( sh('redis-cli INFO persistence'), qr/^rdb_last_bgsave_status:ok$/m, '... der Status der letzten Sicherung bleibt ok' );
+  is( sh('redis-cli SET z 1'), 'OK', '... Schreiben bleibt erlaubt (kein MISCONF)' );
+};
+
+subtest 'GET, EXISTS, TTL, TYPE: Stelligkeit wie Redis' => sub {
+  fresh();
+  is( sh("redis-cli \L$_"), arity( lc $_ ), "$_ ohne Schluessel" ) for qw( GET EXISTS TTL TYPE );
+  is( sh("redis-cli $_ shared other"), arity( lc $_ ), "$_ mit zwei Schluesseln" ) for qw( GET TTL TYPE );
+  R()->{keys}{db0} = 50;    # auch auf einem unvollstaendigen Bestand ein Fehler, keine Luecke
+  is( sh("redis-cli $_"), arity( lc $_ ), "$_ ohne Schluessel, Bestand unvollstaendig" ) for qw( GET EXISTS TTL TYPE );
+};
+
+subtest 'EXISTS mit mehreren Schluesseln zaehlt jeden, auch doppelte' => sub {
+  fresh();
+  sh('redis-cli SET b 2');
+  is( sh('redis-cli EXISTS shared b shared nope'), '(integer) 3', 'zwei vorhandene, einer doppelt, einer fehlend' );
+  is( sh('redis-cli --raw EXISTS shared shared'), '2', '--raw' );
+  R()->{keys}{db0} = 50;
+  is( sh('redis-cli EXISTS shared b shared'), '(integer) 3', 'unvollstaendig, alle bekannt: gezaehlt' );
+  gap_ok( 'redis-cli EXISTS shared other', 'unvollstaendig, einer unbekannt: Luecke' );
+};
+
+my $WARN = q{Warning: Using a password with '-a' or '-u' option on the command line interface may not be safe.};
+my $WRONGPASS = 'AUTH failed: WRONGPASS invalid username-password pair or user is disabled.';
+my $NOPASS = 'AUTH failed: ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?';
+
+subtest 'redis-cli -u mit leerem Benutzer und AUTH, das scheitert' => sub {
+  fresh();    # ohne requirepass
+  is( sh('redis-cli -u redis://:pw@127.0.0.1:6379 PING'), "$WARN\n$WRONGPASS\nPONG", 'leerer Benutzer: WRONGPASS, der Befehl laeuft' );
+  is( sh('redis-cli -u redis://:pw@127.0.0.1:6379 --no-auth-warning PING'), "$WRONGPASS\nPONG", '... --no-auth-warning laesst die Meldung' );
+  is( sh('redis-cli -u redis://pw@127.0.0.1:6379 PING'), "$WARN\n$NOPASS\nPONG", 'nur Passwort ohne requirepass: ERR AUTH' );
+  is( sh('redis-cli -a pw PING'), "$WARN\n$NOPASS\nPONG", '-a ohne requirepass: ebenso' );
+  is( sh('redis-cli -u redis://default:pw@127.0.0.1:6379 PING'), "$WARN\nPONG", 'Benutzer default ohne requirepass: angemeldet' );
+  sh('redis-cli -n 1 SET k one');
+  is( sh('redis-cli -u redis://:pw@127.0.0.1:6379/1 --no-auth-warning GET k'), "$WRONGPASS\n(nil)",
+    'nach gescheitertem AUTH waehlt redis-cli die Datenbank nicht: Datenbank 0' );
+
+  $state->{cache}{files}{'/etc/redis/redis.conf'}{content} .= "requirepass pw\n";
+  sh('systemctl restart redis-server');
+  my $NOAUTH = '(error) NOAUTH Authentication required.';
+  is( sh('redis-cli -u redis://:pw@127.0.0.1:6379 PING'), "$WARN\n$WRONGPASS\n$NOAUTH", 'mit requirepass: leerer Benutzer scheitert' );
+  is( sh('redis-cli -u redis://:pw@127.0.0.1:6379 SET x 1'), "$WARN\n$WRONGPASS\n$NOAUTH", '... auch ein Schreibbefehl' );
+  ok( !exists R()->{data}{x}, '... nichts geschrieben' );
+  is( sh('redis-cli -u redis://pw@127.0.0.1:6379 PING'), "$WARN\nPONG", 'nur Passwort: angemeldet' );
+  is( sh('redis-cli -u redis://default:pw@127.0.0.1:6379 PING'), "$WARN\nPONG", 'Benutzer default: angemeldet' );
+  is( sh('redis-cli -u redis://default:no@127.0.0.1:6379 PING'), "$WARN\n$WRONGPASS\n$NOAUTH", 'falsches Passwort: der Befehl laeuft ohne Anmeldung' );
+  is( sh('redis-cli -a wrong -n 1 --no-auth-warning PING'), "$WRONGPASS\n$NOAUTH", '-a falsch mit -n: kein SELECT' );
+  is( sh(qq{printf 'PING\\nAUTH pw\\nPING\\n' | redis-cli -u redis://:pw\@127.0.0.1:6379 --no-auth-warning}), "$WRONGPASS\n$NOAUTH\nOK\nPONG",
+    'auf stdin: AUTH danach meldet an' );
 };
 
 done_testing;

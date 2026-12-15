@@ -133,10 +133,16 @@ Revision history for Langertha-Holmgang
     in another; FLUSHALL and FLUSHDB empty the store too; INCR, INCRBY,
     DECR and DECRBY count in 64 bits and answer Redis' errors for text,
     overflow and the wrong type; GET, EXISTS, TTL, TYPE and DEL on a key a
-    partial store does not know are a simulation gap; redis-cli -n reads
+    partial store does not know are a simulation gap, and so is writing to
+    one (SET, SETEX, HSET, LPUSH/RPUSH, the INCR family, EXPIRE); SET takes
+    NX, XX, GET, EX, PX, EXAT, PXAT and KEEPTTL as Redis 7.0 does; FLUSHALL
+    and FLUSHDB take only ASYNC or SYNC, FLUSHALL saves at once when save
+    points are set; GET, EXISTS, TTL and TYPE check their arity and EXISTS
+    counts every key named; redis-cli -n reads
     the number like atoi, and a database outside "databases" is not
     selected (SELECT ... failed, the command runs on database 0);
-    redis-cli refuses a value written onto its option (-apassword, -n1)
+    redis-cli reports a failed AUTH (also the empty user of redis://:pw@)
+    and runs the command without login on database 0; redis-cli refuses a value written onto its option (-apassword, -n1)
     like redis-cli 7.0 ("Unrecognized option or bad number of args", exit
     status 1), -a password, --pass and --user stay; no local suite uses
     the glued form

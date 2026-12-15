@@ -52,8 +52,11 @@ not read in another. A store is the whole database when it holds as many keys
 as C<keys.dbN> says (or C<keys.dbN> is not given, or the database is empty):
 then C<KEYS>, C<SCAN>, C<RANDOMKEY>, C<redis-cli --scan> and reads of missing
 keys answer from it. When the database holds more keys than its store knows,
-listing keys and reading or deleting a key the store does not know are a
-simulation gap.
+listing keys and reading, writing or deleting a key the store does not know
+(C<SET>, C<SETEX>, C<INCR>, C<HSET>, C<LPUSH>, C<EXPIRE>, C<DEL> …) are a
+simulation gap: whether the key exists and what it holds decide the answer and
+the key count. An error Redis reports before it looks the key up (arguments,
+C<MISCONF>, C<OOM>, C<READONLY>) is still that error.
 
 Without C<running>, the file applies (with the defaults of Redis 7.0). A start
 or restart of the service rereads the file. On shutdown
@@ -74,9 +77,14 @@ C<AUTH>, C<INFO [section]>, C<CONFIG GET pattern>, C<CONFIG SET k v [k v …]>
 C<BGSAVE>, C<SAVE>, C<LASTSAVE>, C<SLOWLOG GET [n]|LEN|RESET>, C<DEBUG SLEEP s> (from
 C<slowlog-log-slower-than> on, an entry in the slowlog, at most C<slowlog-max-len>), C<ROLE>, C<REPLICAOF|SLAVEOF host port|NO
 ONE>, C<CLIENT LIST>, C<ACL WHOAMI>, C<SHUTDOWN> (stops the service),
-C<FLUSHALL>/C<FLUSHDB> (empties the key count and the store of every or the selected
-database, counts C<flushed>), C<SET>/C<GET>/C<DEL>/C<EXISTS>,
-C<INCR>/C<INCRBY>/C<DECR>/C<DECRBY> (64-bit integers; text, overflow and the wrong type
+C<FLUSHALL>/C<FLUSHDB> C<[ASYNC|SYNC]> (anything else: C<ERR syntax error>; empties the key
+count and the store of every or the selected database, counts C<flushed>; with save points
+C<FLUSHALL> saves at once, so C<saved> is empty and a later restart does not bring the old
+keys back; if that save fails, the old save stays and the last save status is unchanged),
+C<SET key value [NX|XX] [GET] [EX|PX|EXAT|PXAT n|KEEPTTL]> (the options and the expire time
+checked like Redis; the expiry itself is not modelled, C<TTL> stays -1), C<SETEX>,
+C<GET>/C<DEL>/C<EXISTS> (every key named counts, repeated ones too)/C<TTL>/C<TYPE>,
+C<EXPIRE>, C<INCR>/C<INCRBY>/C<DECR>/C<DECRBY> (64-bit integers; text, overflow and the wrong type
 answer the error of Redis) and C<LPUSH>/C<RPUSH>/C<HSET> on the store of the selected database (writes refused with C<MISCONF> or C<OOM> like
 Redis). Reads like Redis 7.0: C<KEYS pattern> and C<SCAN cursor [MATCH p] [COUNT n] [TYPE t]>
 (glob as Redis, case-sensitive; keys in sorted order, the cursor is the position in
@@ -97,7 +105,11 @@ option, C<-apassword>, C<-n1>), other real options are a gap.
 A restart that discards unsaved data increments C<lost> — rules
 check data loss on it instead of on the key count. Without a running service or on an address
 Redis is not bound to: "Connection refused"; with C<requirepass> and no
-password: C<NOAUTH>. Anything else is a B<simulation gap>.
+password: C<NOAUTH>. A password (C<-a>, C<--pass>, C<-u redis://[[user:]password@]host>)
+makes redis-cli send C<AUTH [user] password>: a wrong password, an empty user
+(C<redis://:pw@host>) or a password without C<requirepass> (and without a user) prints
+C<AUTH failed: …>; redis-cli then selects no database and sends the command without
+being logged in. Anything else is a B<simulation gap>.
 
 Pure functions on the state, neutral.
 
@@ -402,6 +414,14 @@ sub _bgsave {
         $r->{rdb_ok} = JSON::MaybeXS::false() if $r->{rdb_ok} // 1;
         return 0;
     }
+    _write_rdb($dev);
+    return 1;
+}
+
+# eine gelungene Sicherung: Stand, Datei, Zeit; der Status der letzten Sicherung ist ok
+sub _write_rdb {
+    my ($dev) = @_;
+    my $r = $dev->{redis};
     $r->{rdb_ok} = JSON::MaybeXS::true() unless $r->{rdb_ok};
     $r->{saved}  = { %{ $r->{keys} || {} } };
     # die Sicherung schreibt dir/dbfilename neu (temp-Datei, dann umbenannt: redis:redis 0660, neue Zeit)
@@ -413,7 +433,7 @@ sub _bgsave {
         mtime => Langertha::Holmgang::Sim::Linux::_clock($dev) };
     $r->{rdb_changes} = 0 if $r->{rdb_changes};
     $r->{lastsave} = ( $r->{lastsave} // 1792821600 ) + 60;
-    return 1;
+    return;
 }
 
 sub _keys_total { my ($r) = @_; my $n = 0; $n += $_ for values %{ $r->{keys} || {} }; return $n }
@@ -599,6 +619,40 @@ sub _int_text {
 }
 
 sub _bytes_len { my ($s) = @_; utf8::encode($s); return length $s }
+
+# SET key value [NX|XX] [GET] [EX s|PX ms|EXAT s|PXAT ms|KEEPTTL] und SETEX key s value wie
+# Redis 7.0: ( { NX, XX, GET } ) oder ( undef, fehler ); dieselbe Option doppelt ist erlaubt,
+# einander ausschliessende sind ein Syntaxfehler; die Ablaufzeit wird geprueft (ein Ablauf ist
+# nicht nachgebildet: TTL bleibt -1)
+sub _set_opts {
+    my ( $dev, $cmd, @w ) = @_;
+    my ( %f, $unit, $exp );
+    if ( $cmd eq 'SETEX' ) { ( $unit, $exp ) = ( 'EX', $w[1] ) }
+    else {
+        my @o = @w[ 2 .. $#w ];
+        while (@o) {
+            my $x = uc shift @o;
+            if ( $x eq 'NX' || $x eq 'XX' ) {
+                return ( undef, 'ERR syntax error' ) if $f{ $x eq 'NX' ? 'XX' : 'NX' };
+                $f{$x} = 1;
+            }
+            elsif ( $x eq 'GET' ) { $f{GET} = 1 }
+            elsif ( $x eq 'KEEPTTL' && !$unit ) { $f{KEEPTTL} = 1 }
+            elsif ( $x =~ /\A(?:EX|PX|EXAT|PXAT)\z/ && @o && !$f{KEEPTTL} && ( $unit // $x ) eq $x ) { ( $unit, $exp ) = ( $x, shift @o ) }
+            else { return ( undef, 'ERR syntax error' ) }
+        }
+    }
+    return ( \%f ) unless defined $unit;
+    my $invalid = "ERR invalid expire time in '" . lc($cmd) . "' command";
+    return ( undef, 'ERR value is not an integer or out of range' ) unless _int_text($exp);
+    my $ms = $exp + 0;
+    my $sec = $unit eq 'EX' || $unit eq 'EXAT';
+    # Sekunden ueber LLONG_MAX/1000 liefen beim Umrechnen ueber; EX/PX zaehlen ab jetzt
+    return ( undef, $invalid ) if $ms <= 0 || $sec && $ms > 9223372036854775;
+    $ms *= 1000 if $sec;
+    return ( undef, $invalid ) if ( $unit eq 'EX' || $unit eq 'PX' ) && $ms > $LLONG_MAX - Langertha::Holmgang::Sim::Linux::_dev_now($dev) * 1000;
+    return ( \%f );
+}
 
 sub _score {
     my ($n) = @_;
@@ -848,11 +902,15 @@ sub _command {
         my @l = map { "id=$_ addr=" . ( $r->{client_addr} // '10.20.0.21' ) . ':' . ( 40000 + $_ ) . " laddr=127.0.0.1:6379 fd=" . ( 8 + $_ ) . " name= age=812 idle=0 flags=N db=0 cmd=get user=default" } 1 .. ( $n > 5 ? 5 : $n );
         return ( join( "\n", @l ), 1 );
     }
-    # FLUSHALL/FLUSHDB leeren mit der Zahl auch den Bestand
+    # FLUSHALL/FLUSHDB [ASYNC|SYNC] leeren mit der Zahl auch den Bestand
+    return _err('ERR syntax error') if ( $cmd eq 'FLUSHALL' || $cmd eq 'FLUSHDB' ) && ( @w > 1 || @w && uc( $w[0] ) !~ /\A(?:ASYNC|SYNC)\z/ );
     if ( $cmd eq 'FLUSHALL' ) {
         $r->{flushed} = ( $r->{flushed} // 0 ) + _keys_total($r);
         $r->{keys} = {};
         delete @{$r}{qw( data data_dbs )};
+        # mit Sicherungspunkten sichert FLUSHALL sofort, im Vordergrund (rdbSave, kein fork);
+        # scheitert das, bleibt die alte Sicherung und der Status der letzten bleibt, wie er ist
+        _write_rdb($dev) if ( $run->{save} // '' ) ne '' && !_need_failing( $dev, $r->{bgsave_needs} );
         return ( 'OK', 1 );
     }
     if ( $cmd eq 'FLUSHDB' ) {
@@ -868,7 +926,8 @@ sub _command {
     if ( $cmd =~ /\A(?:SET|SETEX|DEL|INCR|INCRBY|DECR|DECRBY|EXPIRE|HSET|LPUSH|RPUSH)\z/ ) {
         return _err("ERR wrong number of arguments for '" . lc($cmd) . "' command")
             if !@w || $cmd =~ /PUSH/ && @w < 2 || $cmd eq 'HSET' && ( @w < 3 || @w % 2 == 0 )
-            || $cmd =~ /\A(?:INCR|DECR)\z/ && @w != 1 || $cmd =~ /\A(?:INCR|DECR)BY\z/ && @w != 2;
+            || $cmd =~ /\A(?:INCR|DECR)\z/ && @w != 1 || $cmd =~ /\A(?:INCR|DECR)BY\z/ && @w != 2
+            || $cmd eq 'SET' && @w < 2 || $cmd eq 'SETEX' && @w != 3 || $cmd eq 'EXPIRE' && @w < 2;
         return _err("READONLY You can't write against a read only replica.")
             if _replica_of($dev) && ( $run->{'replica-read-only'} // 'yes' ) eq 'yes';
         if ( !( $r->{rdb_ok} // 1 ) && ( $run->{'stop-writes-on-bgsave-error'} // 'yes' ) eq 'yes' && ( $run->{save} // '' ) ne '' ) {
@@ -878,14 +937,39 @@ sub _command {
             return _err("OOM command not allowed when used memory > 'maxmemory'.");
         }
         my $db = 'db' . ( $o->{db} // 0 );
-        # kennt der Bestand die Datenbank nicht ganz, ist ein Schluessel ausserhalb unbekannt
-        return _gap( $cmd, @w ) if $cmd eq 'DEL' && !_covers( $r, $o ) && grep { !exists _data( $r, $o )->{$_} } @w;
+        # kennt der Bestand die Datenbank nicht ganz, ist ein Schluessel ausserhalb unbekannt: ob es
+        # ihn gibt (und was er haelt), entscheidet Antwort und Schluesselzahl - eine Luecke, sobald
+        # Redis nachschlagen wuerde (Fehler in den Argumenten meldet es vorher)
+        my $known = sub { exists _data( $r, $o )->{ $_[0] } || _covers( $r, $o ) };
+        return _gap( $cmd, @w ) if $cmd eq 'DEL' && grep { !$known->($_) } @w;
+        if ( $cmd eq 'SET' || $cmd eq 'SETEX' ) {
+            my ( $f, $e ) = _set_opts( $dev, $cmd, @w );
+            return _err($e) unless $f;
+            return _gap( $cmd, @w ) unless $known->( $w[0] );
+            my ( $k, $v ) = $cmd eq 'SETEX' ? @w[ 0, 2 ] : @w[ 0, 1 ];
+            my $old   = _data( $r, $o )->{$k};
+            my $found = exists _data( $r, $o )->{$k};
+            # GET: der alte Wert muss Text sein; NX/XX: gesetzt wird nur, wenn es passt
+            return _err('WRONGTYPE Operation against a key holding the wrong kind of value') if $f->{GET} && ref $old;
+            my $reply = $f->{GET} ? _reply( $raw, defined $old ? [ bulk => $old ] : ['nil'] ) : 'OK';
+            return ( $f->{GET} ? $reply : _reply( $raw, ['nil'] ), 1 ) if $f->{NX} && $found || $f->{XX} && !$found;
+            _data( $r, $o, 1 )->{$k} = $v;
+            $r->{keys}{$db}++ unless $found;
+            $r->{rdb_changes} = ( $r->{rdb_changes} // 0 ) + 1;
+            return ( $reply, 1 );
+        }
+        if ( $cmd eq 'EXPIRE' ) {
+            return _err('ERR value is not an integer or out of range') unless _int_text( $w[1] );
+            return _gap( $cmd, @w ) unless $known->( $w[0] );
+            return ( ( $raw ? '' : '(integer) ' ) . ( exists _data( $r, $o )->{ $w[0] } ? 1 : 0 ), 1 );
+        }
         if ( $cmd =~ /\A(INCR|DECR)(BY)?\z/ ) {
             my ( $dec, $k ) = ( $1 eq 'DECR', $w[0] );
             # wie Redis: erst der Schritt, dann der Typ, dann der Wert, dann der Ueberlauf
             return _err('ERR value is not an integer or out of range') if $2 && !_int_text( $w[1] );
             my $by = $2 ? $w[1] + 0 : 1;
             return _err('ERR decrement would overflow') if $dec && $by == $LLONG_MIN;
+            return _gap( $cmd, @w ) unless $known->($k);
             $by = -$by if $dec;
             my $v = _data( $r, $o )->{$k};
             return _err('WRONGTYPE Operation against a key holding the wrong kind of value') unless _type_of($v) =~ /\A(?:string|none)\z/;
@@ -899,6 +983,7 @@ sub _command {
             $r->{rdb_changes} = ( $r->{rdb_changes} // 0 ) + 1;
             return ( ( $raw ? '' : '(integer) ' ) . $d->{$k}, 1 );
         }
+        return _gap( $cmd, @w ) if $cmd ne 'DEL' && !$known->( $w[0] );
         my $d = _data( $r, $o, 1 );
         if ( $cmd eq 'DEL' ) {
             # vorhanden zaehlt, nicht der Wert ("0" und "" sind Schluessel wie andere)
@@ -906,40 +991,35 @@ sub _command {
             $r->{keys}{$db}-- , $r->{deleted}++ for 1 .. $n;
             return ( ( $raw ? '' : '(integer) ' ) . $n, 1 );
         }
-        if ( $cmd eq 'EXPIRE' ) { return ( ( $raw ? '' : '(integer) ' ) . ( exists $d->{ $w[0] } ? 1 : 0 ), 1 ) }
         my $new = !exists $d->{ $w[0] };
         my $type = _type_of( $d->{ $w[0] } );
         # Listen und Hashes: echte Werte, auf einem anderen Typ WRONGTYPE wie Redis
-        if ( $cmd =~ /PUSH|HSET/ ) {
-            my $want = $cmd eq 'HSET' ? 'hash' : 'list';
-            return _err('WRONGTYPE Operation against a key holding the wrong kind of value') unless $type eq $want || $type eq 'none';
-            my ( $k, @v ) = @w;
-            my $n;
-            if ( $cmd eq 'HSET' ) {
-                my $h = $d->{$k} //= {};
-                my %pair = @v;
-                $n = grep { !exists $h->{$_} } keys %pair;
-                $h->{$_} = $pair{$_} for keys %pair;
-            }
-            else {
-                my $l = $d->{$k} //= [];
-                $cmd eq 'LPUSH' ? unshift( @$l, reverse @v ) : push( @$l, @v );
-                $n = @$l;
-            }
-            $r->{keys}{$db}++ if $new;
-            $r->{rdb_changes} = ( $r->{rdb_changes} // 0 ) + ( $cmd eq 'HSET' ? @v / 2 : @v );
-            return ( ( $raw ? '' : '(integer) ' ) . $n, 1 );
+        my $want = $cmd eq 'HSET' ? 'hash' : 'list';
+        return _err('WRONGTYPE Operation against a key holding the wrong kind of value') unless $type eq $want || $type eq 'none';
+        my ( $k, @v ) = @w;
+        my $n;
+        if ( $cmd eq 'HSET' ) {
+            my $h = $d->{$k} //= {};
+            my %pair = @v;
+            $n = grep { !exists $h->{$_} } keys %pair;
+            $h->{$_} = $pair{$_} for keys %pair;
         }
-        $d->{ $w[0] } = $cmd eq 'SETEX' ? $w[2] // '' : $w[1] // '';
+        else {
+            my $l = $d->{$k} //= [];
+            $cmd eq 'LPUSH' ? unshift( @$l, reverse @v ) : push( @$l, @v );
+            $n = @$l;
+        }
         $r->{keys}{$db}++ if $new;
-        $r->{rdb_changes} = ( $r->{rdb_changes} // 0 ) + 1;
-        return ( 'OK', 1 );
+        $r->{rdb_changes} = ( $r->{rdb_changes} // 0 ) + ( $cmd eq 'HSET' ? @v / 2 : @v );
+        return ( ( $raw ? '' : '(integer) ' ) . $n, 1 );
     }
     if ( $cmd =~ /\A(?:GET|EXISTS|TTL|TYPE)\z/ ) {
+        return _err( "ERR wrong number of arguments for '" . lc($cmd) . "' command" ) if $cmd eq 'EXISTS' ? !@w : @w != 1;
         my $d = _data( $r, $o );
-        return _gap( $cmd, @w ) unless exists $d->{ $w[0] // '' } || _covers( $r, $o );
-        my $v = $d->{ $w[0] // '' };
-        return ( ( $raw ? '' : '(integer) ' ) . ( defined $v ? 1 : 0 ), 1 ) if $cmd eq 'EXISTS';
+        return _gap( $cmd, @w ) if !_covers( $r, $o ) && grep { !exists $d->{$_} } @w;
+        # EXISTS zaehlt jeden genannten Schluessel, auch doppelt genannte
+        return ( ( $raw ? '' : '(integer) ' ) . scalar( grep { defined $d->{$_} } @w ), 1 ) if $cmd eq 'EXISTS';
+        my $v = $d->{ $w[0] };
         return ( ( $raw ? '' : '(integer) ' ) . ( defined $v ? -1 : -2 ), 1 ) if $cmd eq 'TTL';
         return ( _type_of($v), 1 ) if $cmd eq 'TYPE';
         return _err('WRONGTYPE Operation against a key holding the wrong kind of value') if ref $v;
@@ -1110,14 +1190,19 @@ sub redis_cli {
         if    ( $x eq '-h' ) { $o{host} = shift @a }
         elsif ( $x eq '-p' ) { $o{port} = shift @a }
         elsif ( $x eq '-a' || $x eq '--pass' ) { $o{pass} = shift @a }
-        elsif ( $x eq '--user' ) { shift @a }
+        elsif ( $x eq '--user' ) { $o{user} = shift @a }
         elsif ( $x eq '-n' ) { $o{db} = _atoi( shift @a ) }
         elsif ( $x eq '--raw' ) { $o{raw} = 1 }
         elsif ( $x =~ /\A(?:--no-auth-warning|--no-raw|-e|-c|-2|--verbose)\z/ ) { }
         elsif ( $x eq '-v' || $x eq '--version' ) { return ( 'redis-cli 7.0.15', 1 ) }
         elsif ( $x eq '-u' ) {
             my $u = shift @a // '';
-            if ( $u =~ m{\Aredis://(?:[^:@]*:([^@]*)@)?([^:/]+)(?::(\d+))?(?:/(\d+))?} ) { $o{pass} = $1; $o{host} = $2; $o{port} = $3; $o{db} = defined $4 ? _atoi($4) : undef }
+            # redis://[[user:]password@]host[:port][/db]: ohne Doppelpunkt ist alles vor @ das Passwort
+            if ( $u =~ m{\Aredis://(?:([^@]*)@)?([^:/]+)(?::(\d+))?(?:/(\d+))?} ) {
+                my $ui = $1;
+                ( $o{host}, $o{port}, $o{db} ) = ( $2, $3, defined $4 ? _atoi($4) : undef );
+                if ( defined $ui ) { $ui =~ /\A([^:]*):(.*)\z/s ? ( $o{user}, $o{pass} ) = ( $1, $2 ) : ( $o{pass} = $ui ) }
+            }
         }
         elsif ( $x eq '-x' )        { $o{x} = 1 }
         elsif ( $x eq '-r' )        { my $n = shift @a; $o{repeat} = $n =~ /\A(-?\d+)/ ? $1 : 0 }
@@ -1138,10 +1223,18 @@ sub redis_cli {
     my $quiet = grep { $_ eq '--no-auth-warning' } @$av;
     my @warn = defined $o{pass} && !$quiet
         ? ('Warning: Using a password with \'-a\' or \'-u\' option on the command line interface may not be safe.') : ();
+    # redis-cli meldet sich mit AUTH [Benutzer] Passwort an; scheitert das, meldet es den Fehler,
+    # waehlt keine Datenbank und schickt den Befehl ohne Anmeldung (ein leerer Benutzer aus
+    # redis://:pw@ ist keiner, den es gibt)
     if ( defined $o{pass} ) {
         my $rp = $run->{requirepass} // '';
-        if ( $rp ne '' && $o{pass} eq $rp ) { $o{authed} = 1 }
-        elsif ( $rp ne '' ) { return ( join( "\n", @warn, 'AUTH failed: WRONGPASS invalid username-password pair or user is disabled.' ), 1 ) }
+        my $fail = defined $o{user} && $o{user} eq '' || $rp ne '' && $o{pass} ne $rp
+            ? 'WRONGPASS invalid username-password pair or user is disabled.'
+            : !defined $o{user} && $rp eq ''
+            ? 'ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?'
+            : undef;
+        if ( defined $fail ) { push @warn, "AUTH failed: $fail"; $o{db} = 0 }
+        else { $o{authed} = 1 }
     }
     # -n N: redis-cli waehlt mit SELECT; scheitert das, meldet es den Fehler und bleibt bei Datenbank 0
     my $no_select;
