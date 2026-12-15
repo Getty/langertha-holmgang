@@ -19,6 +19,13 @@ use JSON::MaybeXS ();
 #   default_namespace, wie kubectl; -n geht vor; helm env zeigt ihn.
 # - -o yaml schreibt leere Texte als "" wie go-yaml (Werte, Listenelemente),
 #   in einem Objekt, in einer List und im diff; andere Texte bleiben, wie sie sind.
+# - delete meldet den Erfolg im Singular mit Gruppe (deployment.apps "x" deleted).
+# - -o yaml und die Werte von helm schreiben wie go-yaml v2: Texte, die go-yaml
+#   als Zahl, Bool, null oder Zeitstempel lesen wuerde, in "" (auch Schluessel),
+#   NaN/Infinity ohne Anfuehrungszeichen, undef als null.
+# - helm --kube-context NAME nimmt den Namespace dieses Kontexts (ohne: default),
+#   -n geht vor, helm env zeigt HELM_KUBECONTEXT; ein unbekannter Kontext
+#   scheitert wie bei helm, einer eines anderen Clusters ist eine Luecke.
 
 binmode Test::More->builder->$_, ':encoding(UTF-8)' for qw(output failure_output todo_output);
 
@@ -171,6 +178,108 @@ subtest 'helm: ohne contexts wie bisher' => sub {
     like( k('helm env'), qr/^HELM_NAMESPACE="shop"$/m, 'helm env zeigt ihn' );
     delete kube()->{default_namespace};
     is( k('helm list -q'), 'hello-default', 'ohne: default' );
+};
+
+subtest 'delete: Erfolgszeile mit Gruppe' => sub {
+    fresh();
+    is( k('kubectl delete deploy api'), 'deployment.apps "api" deleted', 'deployment.apps' );
+    is( k('kubectl delete role pod-reader'), 'role.rbac.authorization.k8s.io "pod-reader" deleted', 'role mit Gruppe' );
+    is( k('kubectl delete clusterrole reader'), 'clusterrole.rbac.authorization.k8s.io "reader" deleted', 'Art ohne Namespace' );
+    is( k('kubectl delete ingressclass nginx'), 'ingressclass.networking.k8s.io "nginx" deleted', 'ingressclass' );
+    is( k('kubectl delete cm app'), 'configmap "app" deleted', 'core-Art ohne Gruppe' );
+    fresh();
+    kube()->{namespaces}{shop}{deployments}{web} = clone( kube()->{namespaces}{shop}{deployments}{api} );
+    is( k('kubectl delete deployment api web'), qq{deployment.apps "api" deleted\ndeployment.apps "web" deleted}, 'mehrere Namen' );
+};
+
+subtest '-o yaml: Texte wie go-yaml, null' => sub {
+    fresh();
+    kube()->{namespaces}{shop}{configmaps}{amb} = {
+        num => '2', float => '1.5', t => 'true', yes => 'yes', On => 'On', y => 'y', nul => 'null', tilde => '~', hex => '0x1F',
+        oct => '017', under => '1_000', plus => '+1', exp => '1e3', inf => '.inf', date => '2026-01-02', short => '2026-1-2',
+        stamp => '2026-01-02T03:04:05Z', b60 => '1:30',
+        nan => 'NaN', infinity => 'Infinity', e => '1e', trUE => 'tRUE', ver => '1.5.6', dash => '-', it => "it's",
+    };
+    my $o = k('kubectl get cm amb -o yaml');
+    for my $key (qw( num float t yes On y nul tilde hex oct under plus exp inf date short stamp b60 )) {
+        my $v = kube()->{namespaces}{shop}{configmaps}{amb}{$key};
+        my $want = ( $key =~ /\A(?:y|yes|On)\z/ ? qq{"$key"} : $key ) . qq{: "$v"};
+        like( $o, qr/^  \Q$want\E$/m, qq{$v in ""} );
+    }
+    like( $o, qr/^  nan: NaN$/m, 'NaN ohne Anfuehrungszeichen' );
+    like( $o, qr/^  infinity: Infinity$/m, 'Infinity ohne' );
+    like( $o, qr/^  e: 1e$/m, '1e ohne' );
+    like( $o, qr/^  trUE: tRUE$/m, 'tRUE ohne' );
+    like( $o, qr/^  ver: 1\.5\.6$/m, '1.5.6 ohne' );
+    like( $o, qr/^  dash: '-'$/m, '- in Apostrophen' );
+    like( $o, qr/^  it: it's$/m, "it's bleibt" );
+    like( k('kubectl get cm app -o yaml'), qr/^  empty: ""$/m, 'leerer Text weiter ""' );
+    unlike( $o, qr/holmgang/, 'kein Platzhalter' );
+    like( k('kubectl get cm -o yaml'), qr/^    num: "2"$/m, 'in einer List' );
+    kube()->{ingressclasses}{nginx}{spec}{parameters} = undef;
+    like( k('kubectl get ingressclass nginx -o yaml'), qr/^  parameters: null$/m, 'undef als null' );
+    like( k('kubectl get ingressclass nginx -o json'), qr/"parameters": null/, '-o json unveraendert' );
+};
+
+subtest 'helm --kube-context: Namespace dieses Kontexts' => sub {
+    fresh();
+    delete kube()->{default_namespace};
+    kube()->{namespaces}{$_} ||= {} for qw( apps default );
+    kube()->{helm} = clone($helm);
+    kube()->{contexts} = { prod => { cluster => 'prod', user => 'admin', namespace => 'shop' }, apps => { cluster => 'prod', user => 'admin', namespace => 'apps' },
+        bare => { cluster => 'prod', user => 'admin' }, far => { cluster => 'far', user => 'admin', namespace => 'remote' } };
+    my $before = clone($state);
+    is( k('helm list -q --kube-context apps'), 'hello-apps', '--kube-context NAME' );
+    is( k('helm list -q --kube-context=apps'), 'hello-apps', '--kube-context=NAME' );
+    is( k('helm list -q --kube-context bare'), 'hello-default', 'Kontext ohne Namespace: default' );
+    is( k('helm list -q --kube-context prod'), 'hello-shop', 'der aktuelle Kontext' );
+    is( k('helm list -q --kube-context apps -n shop'), 'hello-shop', '-n geht vor' );
+    is( k('helm list -q -n shop --kube-context apps'), 'hello-shop', '... auch davor' );
+    like( k('helm status hello-apps --kube-context apps'), qr/^NAMESPACE: apps$/m, 'status' );
+    my $env = k('helm env --kube-context apps');
+    like( $env, qr/^HELM_KUBECONTEXT="apps"$/m, 'helm env: HELM_KUBECONTEXT' );
+    like( $env, qr/^HELM_NAMESPACE="apps"$/m, 'helm env: HELM_NAMESPACE' );
+    like( k('helm env'), qr/^HELM_KUBECONTEXT=""$/m, 'ohne: leer' );
+    is( k('kubectl config current-context'), 'prod', 'aktueller Kontext unveraendert' );
+    is_deeply( $state, $before, 'Lesen aendert nichts' );
+
+    my ( $o, $ok ) = k('helm list --kube-context nope');
+    is( $o, 'Error: Kubernetes cluster unreachable: context "nope" does not exist', 'unbekannter Kontext' );
+    ok( !$ok, '... gescheitert' );
+    is( k('helm get values hello-shop --kube-context nope'), 'Error: Kubernetes cluster unreachable: context "nope" does not exist', 'get values' );
+    is( k('helm install x demo/hello --kube-context nope'), 'Error: INSTALLATION FAILED: Kubernetes cluster unreachable: context "nope" does not exist', 'install' );
+    is( k('helm upgrade hello-shop demo/hello --kube-context nope'), 'Error: UPGRADE FAILED: Kubernetes cluster unreachable: context "nope" does not exist', 'upgrade' );
+    is( k('helm upgrade -i x demo/hello --kube-context nope'), 'Error: Kubernetes cluster unreachable: context "nope" does not exist', 'upgrade --install' );
+    $env = k('helm env --kube-context nope');
+    like( $env, qr/^HELM_KUBECONTEXT="nope"$/m, 'helm env mit unbekanntem Kontext' );
+    like( $env, qr/^HELM_NAMESPACE="default"$/m, '... Namespace default' );
+    my $gap;
+    ( $o, $ok, $gap ) = k('helm list --kube-context far');
+    ok( $gap && !$ok && $o eq '', 'Kontext eines anderen Clusters: Luecke' );
+    is_deeply( $state, $before, 'nichts geaendert' );
+
+    ( $o, $ok ) = k('helm install x demo/hello --kube-context apps');
+    ok( $ok, 'install in den Namespace des Kontexts' ) or diag $o;
+    ok( kube()->{helm}{releases}{apps}{x}, '... Release unter apps' );
+    ok( !kube()->{helm}{releases}{shop}{x}, '... nicht unter shop' );
+};
+
+subtest 'helm: Werte wie Helm sie schreibt' => sub {
+    fresh();
+    kube()->{namespaces}{$_} ||= {} for qw( apps default );
+    kube()->{helm} = clone($helm);
+    my $chart = kube()->{helm}{charts}{'demo/hello'}{versions}{'0.1.0'};
+    $chart->{values} = { replicaCount => 1, image => { tag => '' } };
+    kube()->{helm}{releases}{shop}{'hello-shop'}{values} = { a => '', b => '2', c => 'true', d => 'yes', e => '2026-01-02', f => undef, g => 3, h => $T, i => 'NaN',
+        n => { l => [ '', 'on', 'x' ], x => '', y => '1.5' } };
+    my $want = join "\n", 'a: ""', 'b: "2"', 'c: "true"', 'd: "yes"', 'e: "2026-01-02"', 'f: null', 'g: 3', 'h: true', 'i: NaN',
+        '"n":', '  l:', '  - ""', '  - "on"', '  - x', '  x: ""', '  "y": "1.5"';
+    is( k('helm get values hello-shop'), "USER-SUPPLIED VALUES:\n$want", 'get values' );
+    is( k('helm get values hello-shop -o yaml'), $want, 'get values -o yaml' );
+    like( k('helm get all hello-shop'), qr/^USER-SUPPLIED VALUES:\n\Q$want\E\n/m, 'get all' );
+    kube()->{helm}{releases}{shop}{'hello-shop'}{values} = { image => { tag => '2' } };
+    is( k('helm get values hello-shop --all'), qq{COMPUTED VALUES:\nimage:\n  tag: "2"\nreplicaCount: 1}, 'get values --all' );
+    is( k('helm show values demo/hello'), qq{image:\n  tag: ""\nreplicaCount: 1}, 'show values' );
 };
 
 done_testing;

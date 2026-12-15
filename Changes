@@ -176,9 +176,16 @@ Revision history for Langertha-Holmgang
     for every kind (ingresses.networking.k8s.io "x" not found, also RBAC
     and cert-manager) on get, describe, delete, patch, label and annotate;
     -o yaml writes an empty string as "" like kubectl, in objects, Lists
-    and kubectl diff
+    and kubectl diff; kubectl delete reports success with the group
+    (deployment.apps "x" deleted); -o yaml writes strings go-yaml would
+    read as a number, bool, null or timestamp in double quotes, keys too,
+    and a missing value as null
   - Helm simulator: without -n helm works in the current context's
-    namespace, like kubectl; helm env shows it
+    namespace, like kubectl; helm env shows it; --kube-context takes the
+    namespace of that context (-n wins), helm env shows HELM_KUBECONTEXT,
+    an unknown context fails like helm, another cluster's is a gap; get
+    values, get all, show values and the dry-run values are written like
+    helm writes them ("", "2", null)
   - The case DSL stores booleans (JSON::PP::true, ...) as the Perl booleans
     format 2 loads for true/false: a DSL suite and its YAML twin now have the
     same structure, and `equals => JSON::PP::true` loads (it was refused as a

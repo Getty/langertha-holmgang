@@ -101,10 +101,14 @@ several C<kind/name> arguments or C<-A> make a C<List> with C<items>, which
 C<-o json|yaml>, C<-o jsonpath=…>, C<-o custom-columns=…> and C<-o
 go-template=…> print; a single name prints the object itself, a kind without
 a name a C<List> even for one object; the C<List> carries C<metadata:
-{resourceVersion: ""}> like the one kubectl builds; C<-o yaml> writes an
-empty string as C<""> like kubectl. A missing object is the API server's
-NotFound with the plural resource and its group (C<ingresses.networking.k8s.io
-"x" not found>; core kinds without a group). C<-o name> prints
+{resourceVersion: ""}> like the one kubectl builds; C<-o yaml> writes like
+kubectl (go-yaml): a string that would read as a number, bool, null or
+timestamp in double quotes (C<"">, C<"2">, C<"true">, C<"yes">,
+C<"2026-01-02">; keys too), C<null> for a missing value. A missing object is
+the API server's NotFound with the plural resource and its group
+(C<ingresses.networking.k8s.io "x" not found>; core kinds without a group);
+C<delete> reports success with the singular and its group
+(C<deployment.apps "x" deleted>). C<-o name> prints
 C<kind.group/name> per object (core kinds without a group). A table over several
 kinds, names or C<kind/name> arguments has one block per kind (consecutive), each
 with its own header and aligned, a blank line between them; names carry the kind
@@ -890,22 +894,77 @@ sub _structured {
 # resourceVersion aus meta.ListAccessor, bei dieser List leer
 sub _list { my (@items) = @_; return { apiVersion => 'v1', kind => 'List', items => \@items, metadata => { resourceVersion => '' } } }
 
-# -o yaml; leere Texte wie go-yaml als "" (YAML::XS: ''): sie gehen als ein
-# Platzhalter durch Dump, den YAML::XS ohne Anfuehrungszeichen schreibt und der
-# als Schluessel vorn sortiert wie der leere
-my $EMPTY = '-holmgang-empty-b6e1';
+# -o yaml
+sub _yaml { my ($data) = @_; return go_yaml($data) =~ s/\A---\n//r =~ s/\s+\z//r }
 
-sub _yaml {
+# YAML wie go-yaml v2 (sigs.k8s.io/yaml in kubectl und helm) statt YAML::XS:
+# Texte, die go-yaml ohne Anfuehrungszeichen als Zahl, Bool, null oder
+# Zeitstempel lesen wuerde, stehen in "" (YAML::XS: '' oder gar nicht), auch als
+# Schluessel; Zahlentexte, die go-yaml nicht so liest (NaN, Infinity), ohne;
+# undef als null (YAML::XS: ~). Solche Texte gehen als Platzhalter (Text plus
+# $GO_MARK) durch Dump, den YAML::XS ohne Anfuehrungszeichen schreibt und der als
+# Schluessel an der Stelle des Textes sortiert.
+my $GO_MARK = '-holmgang-go-b6e1';
+my %GO_WORD = map { $_ => 1 } ( '', qw( ~ null Null NULL y Y yes Yes YES n N no No NO true True TRUE false False FALSE on On ON off Off OFF
+    .nan .NaN .NAN .inf .Inf .INF +.inf +.Inf +.INF -.inf -.Inf -.INF ) );
+
+sub go_yaml {
     my ($data) = @_;
-    my $y = do { local $YAML::XS::Boolean = q{JSON::PP}; YAML::XS::Dump( _mark_empty($data) ) } =~ s/\A---\n//r =~ s/\s+\z//r;
-    return $y =~ s/\Q$EMPTY\E/""/gr;
+    my %as;
+    my $y = do { local $YAML::XS::Boolean = q{JSON::PP}; local $YAML::XS::QuoteNumericStrings = 0; YAML::XS::Dump( _go_mark( $data, \%as ) ) };
+    return $y unless %as;
+    my $re = join '|', map {quotemeta} sort { length $b <=> length $a } keys %as;
+    return $y =~ s/($re)/$as{$1}/gr;
 }
 
-sub _mark_empty {
-    my ($d) = @_;
-    return { map { ( $_ eq '' ? $EMPTY : $_ ) => _mark_empty( $d->{$_} ) } keys %$d } if ref $d eq 'HASH';
-    return [ map { _mark_empty($_) } @$d ] if ref $d eq 'ARRAY';
-    return defined $d && !ref $d && $d eq '' ? $EMPTY : $d;
+=func go_yaml
+
+  my $yaml = go_yaml( $data );
+
+C<$data> as YAML the way C<kubectl -o yaml> and C<helm get values> write it
+(go-yaml v2): a text go-yaml would read as a number, bool, null or timestamp
+in double quotes (also as a key), C<undef> as C<null>. Returns UTF-8 bytes
+with the C<---> line of L<YAML::XS>.
+
+=cut
+
+sub _go_mark {
+    my ( $d, $as ) = @_;
+    return { map { _go_mark( $_, $as ) => _go_mark( $d->{$_}, $as ) } keys %$d } if ref $d eq 'HASH';
+    return [ map { _go_mark( $_, $as ) } @$d ] if ref $d eq 'ARRAY';
+    if ( !defined $d ) { $as->{"$GO_MARK-null"} = 'null'; return "$GO_MARK-null" }
+    # Zahlen schreibt YAML::XS selbst (wie bisher)
+    return $d if ref $d || B::svref_2object( \$d )->FLAGS & ( B::SVf_IOK() | B::SVf_NOK() ) || !_go_typed($d);
+    $as->{ $d . $GO_MARK } = qq{"$d"};
+    return $d . $GO_MARK;
+}
+
+# resolve() von go-yaml v2 fuer einen Text ohne Anfuehrungszeichen: kein !!str
+# (Bereichsgrenzen von ParseInt und ParseFloat nicht nachgebildet)
+sub _go_typed {
+    my ($s) = @_;
+    return 1 if $GO_WORD{$s};
+    return 1 if $s =~ /\A\.[0-9]+(?:[eE][-+]?[0-9]+)?\z/;
+    return 0 unless $s =~ /\A[-+0-9]/;
+    return 1 if $s =~ /\A[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?\z/;    # Sexagesimal
+    return 1 if _go_timestamp($s);
+    ( my $p = $s ) =~ tr/_//d;
+    return 1 if $p =~ /\A[-+]?(?:0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+)\z/;
+    return 1 if $p =~ /\A[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?\z/;
+    return 0;
+}
+
+# die Zeitformate von go-yaml v2: 2006-1-2, 2006-1-2 15:4:5.9, 2006-1-2T15:4:5.9Z07:00
+sub _go_timestamp {
+    my ($s) = @_;
+    my ( $y, $m, $d, $rest ) = $s =~ /\A([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})(.*)\z/s or return 0;
+    return 0 unless $m >= 1 && $m <= 12;
+    my $days = ( 31, ( $y % 4 == 0 && ( $y % 100 != 0 || $y % 400 == 0 ) ? 29 : 28 ), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 )[ $m - 1 ];
+    return 0 unless $d >= 1 && $d <= $days;
+    return 1 unless length $rest;
+    my ( $h, $mi, $se ) = $rest =~ /\A[Tt]([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2})(?:\.[0-9]+)?(?:Z|[-+][0-9]{2}:[0-9]{2})\z/;
+    ( $h, $mi, $se ) = $rest =~ /\A[ ]([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2})(?:\.[0-9]+)?\z/ unless defined $h;
+    return defined $h && $h < 24 && $mi < 60 && $se < 60 ? 1 : 0;
 }
 
 # Objekt des Zustands -> Form der API (fuer -o yaml|json); vereinfacht
@@ -1192,7 +1251,7 @@ sub _v_delete {
         return ( qq{Error from server (MethodNotAllowed): the server does not allow this method on the requested resource}, 0 ) if $DERIVED{$kind};
         my $t = _target( $k, $o, $kind );
         delete $t->{$n} or return ( q{Error from server (NotFound): } . _api_res($kind) . qq{ "$n" not found}, 0 );
-        push @out, ( $SINGULAR{$kind} =~ s/\..*//r ) . qq{ "$n" deleted};
+        push @out, $SINGULAR{$kind} . qq{ "$n" deleted};
     }
     return ( join( "\n", @out ), 1 );
 }

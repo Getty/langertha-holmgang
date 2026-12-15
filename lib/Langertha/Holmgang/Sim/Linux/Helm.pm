@@ -57,6 +57,16 @@ C<_if: path> in a list counts only when the value is true.
 Without C<-n> helm works in the namespace kubectl uses: the current context's
 C<namespace>, else C<default_namespace> (C<current_namespace> of
 L<Langertha::Holmgang::Sim::Linux::Kubernetes>); C<helm env> shows it.
+C<--kube-context NAME> takes the namespace of that entry of C<contexts>
+(without one: C<default>), C<-n> still wins, and C<helm env> shows
+C<HELM_KUBECONTEXT>; an unknown context fails every command that talks to the
+cluster as helm does, a context of another cluster is a gap.
+
+Values (C<get values>, C<get all>, C<show values>, the C<USER-SUPPLIED VALUES>
+of C<--dry-run>) are written like helm's encoder, as C<kubectl -o yaml> writes
+(C<go_yaml> of L<Langertha::Holmgang::Sim::Linux::Kubernetes>): C<tag: "">,
+C<"2">, C<"true">, C<null>. C<show values> of a real chart prints its
+F<values.yaml> as written; the simulation has only the values.
 
 B<Values like Helm 3>: C<upgrade> without C<--reuse-values> puts only the newly
 passed values (C<-f>, C<--set>) on top of the chart's defaults — the old ones
@@ -90,6 +100,16 @@ sub _clone { require Langertha::Holmgang::Sim::Linux; return Langertha::Holmgang
 sub _dump {
     my ($d) = @_;
     my $y = Encode::decode( 'UTF-8', do { local $YAML::XS::Boolean = q{JSON::PP}; YAML::XS::Dump($d) } );
+    $y =~ s/\A---\s*//;
+    return $y =~ s/\s+\z//r;
+}
+
+# Werte, wie Helm sie schreibt (sigs.k8s.io/yaml wie kubectl -o yaml): get values,
+# get all, USER-SUPPLIED VALUES von --dry-run, show values (dort gibt helm die
+# values.yaml des Charts wortgetreu aus; die Simulation kennt nur die Werte)
+sub _values_yaml {
+    my ($d) = @_;
+    my $y = Encode::decode( 'UTF-8', Langertha::Holmgang::Sim::Linux::Kubernetes::go_yaml($d) );
     $y =~ s/\A---\s*//;
     return $y =~ s/\s+\z//r;
 }
@@ -398,7 +418,7 @@ sub helm {
     my ( $dev, $av, $ctx ) = @_;
     my $k = $dev->{kubernetes} or return ( 'Error: Kubernetes cluster unreachable: Get "http://localhost:8080/version": dial tcp [::1]:8080: connect: connection refused', 0 );
     Langertha::Holmgang::Sim::Linux::_part(q{Kubernetes});    # helm drives the cluster part
-    my %o = ( ns => Langertha::Holmgang::Sim::Linux::Kubernetes::current_namespace($k), f => [], set => [] );
+    my %o = ( f => [], set => [] );
     my @a;
     my @in = @$av;
     my %val = map { $_ => 1 } qw( version revision max timeout description output o );
@@ -419,10 +439,11 @@ sub helm {
         elsif ( $x eq '-i' ) { $o{install} = 1 }
         elsif ( $x eq '-q' ) { $o{short} = 1 }
         elsif ( $x eq '-l' ) { $o{versions} = 1 }
-        elsif ( $x =~ /\A--kube-context(?:=.*)?\z/ ) { shift @in if $x eq '--kube-context' }
+        elsif ( $x =~ /\A--kube-context(?:=(.*))?\z/s ) { $o{context} = defined $1 ? $1 : shift @in }
         elsif ( $x =~ /\A-/ ) { return ( qq{Error: unknown flag: $x}, 0 ) }
         else { push @a, $x }
     }
+    my $ctx_err = _kube_context( $k, \%o );
     my $verb = shift(@a) // return ( "The Kubernetes package manager\n\nUsage:\n  helm [command]", 1 );
     $verb = { ls => 'list', hist => 'history', un => 'uninstall', delete => 'uninstall', del => 'uninstall' }->{$verb} // $verb;
     return ( qq{Error: unknown command "$verb" for "helm"\nRun 'helm --help' for usage.}, 0 ) if $verb =~ /\A(?:diff|secrets|unittest|mapkubeapis)\z/;
@@ -432,16 +453,41 @@ sub helm {
         push @GAPS, "helm $verb";
         return ( '', 0 );
     };
+    # --kube-context: ein unbekannter Kontext scheitert beim ersten Zugriff auf den Cluster
+    if ( $ctx_err && $verb =~ /\A(?:list|status|history|get|install|upgrade|rollback|uninstall)\z/ ) {
+        if ( $ctx_err eq 'far' ) { push @GAPS, "helm --kube-context $o{context}"; return ( '', 0 ) }
+        my $failed = $verb eq 'install' ? 'INSTALLATION FAILED: ' : $verb eq 'upgrade' && !$o{install} ? 'UPGRADE FAILED: ' : '';
+        return ( qq{Error: ${failed}Kubernetes cluster unreachable: context "$o{context}" does not exist}, 0 );
+    }
     my $copy = _clone($k);
     my ( $out, $ok, $keep ) = $f->( $copy, \@a, \%o, $dev );
     $dev->{kubernetes} = $copy if $ok || $keep;
     return ( $out, $ok );
 }
 
+# --kube-context NAME: der Namespace dieses Kontexts (ohne: default), -n geht vor;
+# ohne die Option, mit leerem oder dem aktuellen Kontext der von kubectl.
+# Ergebnis: 'missing' (Kontext unbekannt), 'far' (Kontext eines anderen
+# Clusters; die Simulation hat einen) oder nichts.
+sub _kube_context {
+    my ( $k, $o ) = @_;
+    my $cur = $k->{context} // 'default';
+    my $want = $o->{context};
+    if ( !defined $want || $want eq '' || $want eq $cur ) {
+        $o->{ns} = Langertha::Holmgang::Sim::Linux::Kubernetes::current_namespace($k) unless exists $o->{ns};
+        return;
+    }
+    my $c = $k->{contexts} || { $cur => {} };
+    $o->{ns} = $c->{$want} ? $c->{$want}{namespace} // 'default' : 'default' unless exists $o->{ns};
+    return 'missing' unless $c->{$want};
+    return 'far' unless $c->{$cur} && ( $c->{$want}{cluster} // '' ) eq ( $c->{$cur}{cluster} // '' );
+    return;
+}
+
 sub _h_env {
     my ( $k, $a, $o ) = @_;
     return ( join( "\n", 'HELM_BIN="helm"', 'HELM_CACHE_HOME="/root/.cache/helm"', 'HELM_CONFIG_HOME="/root/.config/helm"', 'HELM_DATA_HOME="/root/.local/share/helm"',
-        'HELM_DRIVER="secret"', 'HELM_KUBECONTEXT=""', 'HELM_MAX_HISTORY="10"', 'HELM_NAMESPACE="' . $o->{ns} . '"', 'HELM_REGISTRY_CONFIG="/root/.config/helm/registry/config.json"',
+        'HELM_DRIVER="secret"', 'HELM_KUBECONTEXT="' . ( $o->{context} // '' ) . '"', 'HELM_MAX_HISTORY="10"', 'HELM_NAMESPACE="' . $o->{ns} . '"', 'HELM_REGISTRY_CONFIG="/root/.config/helm/registry/config.json"',
         'HELM_REPOSITORY_CACHE="/root/.cache/helm/repository"', 'HELM_REPOSITORY_CONFIG="/root/.config/helm/repositories.yaml"' ), 1 );
 }
 
@@ -500,8 +546,8 @@ sub _h_get {
     if ( $what eq 'values' ) {
         my $v = $o->{all} ? _merge( ( _chart_version( $k, $r->{chart}, $rev->{version} ) || {} )->{values} || {}, $rev->{values} || {} ) : $rev->{values} || {};
         return ( $J->encode($v), 1 ) if ( $o->{output} // '' ) eq 'json';    # Helm schreibt kompakt
-        return ( _dump($v) || 'null', 1 ) if ( $o->{output} // '' ) eq 'yaml';
-        return ( ( $o->{all} ? 'COMPUTED VALUES:' : 'USER-SUPPLIED VALUES:' ) . "\n" . ( %$v ? _dump($v) : 'null' ), 1 );
+        return ( _values_yaml($v) || 'null', 1 ) if ( $o->{output} // '' ) eq 'yaml';
+        return ( ( $o->{all} ? 'COMPUTED VALUES:' : 'USER-SUPPLIED VALUES:' ) . "\n" . ( %$v ? _values_yaml($v) : 'null' ), 1 );
     }
     return ( _manifest( $k, $n, $o->{ns}, $r, $rev ), 1 ) if $what eq 'manifest';
     if ( $what eq 'notes' ) { return ( 'NOTES:', 1 ) }
@@ -511,8 +557,8 @@ sub _h_get {
     return ( join( "\n", @meta ), 1 ) if $what eq 'metadata';
     if ( $what eq 'all' ) {
         my $v = $rev->{values} || {};
-        return ( join( "\n", @meta[ 0 .. 4 ], 'TEST SUITE: None', 'USER-SUPPLIED VALUES:', ( %$v ? _dump($v) : 'null' ), '', 'COMPUTED VALUES:',
-            _dump( _merge( $chart->{values} || {}, $v ) ), '', 'HOOKS:', 'MANIFEST:', _manifest( $k, $n, $o->{ns}, $r, $rev ) ), 1 );
+        return ( join( "\n", @meta[ 0 .. 4 ], 'TEST SUITE: None', 'USER-SUPPLIED VALUES:', ( %$v ? _values_yaml($v) : 'null' ), '', 'COMPUTED VALUES:',
+            _values_yaml( _merge( $chart->{values} || {}, $v ) ), '', 'HOOKS:', 'MANIFEST:', _manifest( $k, $n, $o->{ns}, $r, $rev ) ), 1 );
     }
     push @GAPS, "helm get $what";
     return ( '', 0 );
@@ -570,7 +616,7 @@ sub _deploy {
         # auf einer Kopie: Fehler zeigen, nichts aendern
         my ( $m, $err ) = ( eval { [ _apply_release( _clone($k), $ns, $n, $ref, $ver, $vals, $old_manifest ) ] }, $@ );
         return ( "Error: $failword: " . ( $err =~ s/\s+\z//r ), 0 ) unless $m;
-        my $vals_text = %$vals ? _dump($vals) : '{}';
+        my $vals_text = %$vals ? _values_yaml($vals) : '{}';
         return ( "NAME: $n\nLAST DEPLOYED: Sat Oct 24 09:10:00 2026\nNAMESPACE: $ns\nSTATUS: pending-" . ( $failword =~ /INSTALL/ ? 'install' : 'upgrade' )
             . "\nREVISION: " . ( ( _rel( $k, $ns, $n ) || { revision => 0 } )->{revision} + 1 ) . "\nTEST SUITE: None\nUSER-SUPPLIED VALUES:\n$vals_text\n\nHOOKS:\nMANIFEST:\n"
             . join( "\n", map {"# Source: $_"} @{ $m->[0] } ), 1 );
@@ -717,7 +763,7 @@ sub _h_show {
     my ( $what, $ref ) = @$a;
     my $ver = eval { _resolve_chart( $k, $ref // '', $o ) } // return ( $@ =~ s/\s+\z//r, 0 );
     my $c = _chart_version( $k, $ref, $ver );
-    return ( _dump( $c->{values} || {} ), 1 ) if ( $what // '' ) eq 'values';
+    return ( _values_yaml( $c->{values} || {} ), 1 ) if ( $what // '' ) eq 'values';
     return ( join( "\n", 'apiVersion: v2', 'appVersion: ' . ( $c->{app_version} // '' ), 'name: ' . _short($ref), 'type: application', "version: $ver" ), 1 ) if ( $what // '' ) eq 'chart';
     push @GAPS, 'helm show ' . ( $what // '' );
     return ( '', 0 );
