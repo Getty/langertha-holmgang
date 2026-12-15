@@ -1,0 +1,31 @@
+---
+claimed_at: 2026-12-15T04:30:49Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T04:30:49Z
+created: 2026-12-15T03:08:04Z
+id: 123
+priority: low
+started: 2026-12-15T04:01:21Z
+status: done
+tags:
+- simulator
+- bug
+title: 'Redis simulator: DEL ignores a key whose value is "0", -n is ignored by GET/SET,
+  -a<password> glued is accepted'
+updated: 2026-12-15T04:30:49Z
+---
+
+Found while extending the Redis reads (follow-up of k110), measured against redis 7.0.15: (1) DEL does not count a key whose value is the string "0" as deleted: a Perl truth test where an exists test belongs; real Redis returns (integer) 1. (2) the data store ignores -n DB for GET and SET, so a key written in db 1 is read in db 0. (3) redis-cli -a<password> written together is accepted by the simulator; real 7.0 rejects it. (3) was left alone so existing reference solutions keep loading; changing it needs a look at whether any case uses the glued form. Code: Sim/Linux/Redis.pm. Test idea: SET k 0, DEL k answers 1 and GET k answers (nil); SET -n 1 k v, then GET k in db 0 answers (nil).
+
+2026-12-15 04:03 Worktree k123-redis-bugs from local main a6e7628. Measured (3) in a throwaway container: redis-cli 7.0.15 -afoo ping prints "Unrecognized option or bad number of args for: '-afoo'", exit 1. No glued -a in share/ or t/. (1) cause: DEL counts with grep { delete ... } (truth of the removed value); EXISTS/TTL/TYPE/GET use defined and are fine. (2) data is one flat store for every db; plan: data stays db 0, other dbs get their own store under a new key, POD updated.
+
+2026-12-15 04:04 Red tests in place: new t/sim/redis_data.t (DEL on "0"/"" 6 of 12 red, per-db stores 14 of 25 and 2 of 4 red) and a -afoo assertion in t/sim/redis_reads.t (2 red). Fixing Redis.pm now: DEL by exists, a store per database (data = db 0, data_dbs.dbN for the others), -a<pw> rejected.
+
+2026-12-15 04:07 Also found (pre-existing, not in this card's scope, measured on the simulator): (a) FLUSHALL/FLUSHDB empty keys but leave data: after FLUSHALL, GET a still answers the value and KEYS * lists it while DBSIZE says 0. (b) INCR on a non-integer string (SET s abc; INCR s) answers (integer) 1 with a Perl warning; Redis answers ERR value is not an integer or out of range. (c) GET/EXISTS/TTL/TYPE/DEL on a key an incomplete store does not know answer nil/0 instead of a gap (pinned by redis_reads.t 'GET bleibt wie bisher'). (d) -n is not normalised (-n 01 is db01, not db1) and -n beyond databases is not refused.
+
+2026-12-15 04:08 Green: PERL5LIB core-first prove -lr t/sim/ -> Files=66, Tests=2341, PASS. Red->green: redis_data.t DEL 6/12, per-db 14/25 and 2/4 red before, all pass after; redis_reads.t -afoo 2 red before, pass after. No existing assertion changed. Changes: Redis.pm (_data helper per db, _covers/_keys_of/_read/GET/EXISTS/TTL/TYPE/writes use it, DEL by exists, restart drops data_dbs too, -a<pw> no longer accepted; POD names data_dbs), t/sim/redis_data.t (new), t/sim/redis_reads.t (+-afoo). Note: OWNERS gives t/ to holmgang-test-writer; the new test file was written here on the brief's instruction. Consequence: a reference solution with redis-cli -apassword now answers Unrecognized option, exit 1 (fails lint) - main agent decides.
+
+2026-12-15 04:09 Point (3) taken back on the coordinator's word (a reference solution with redis-cli -a<password> attached would stop loading; external suites can't be checked, so the maintainer decides): the attached -a<password> is accepted again, POD as before, -afoo assertions removed from redis_reads.t. The real 7.0.15 answer stays on record in the earlier note. (1) DEL and (2) data_dbs stay.
+
+2026-12-15 04:23 Commit fb2afda (auf 3040f3d/k111); Vollsuite auf 43dbbd3 grün: Files=131, Tests=4401, PASS. Punkt 3 (-a<pw>) als Entscheidung k129, Altfehler in k128. Wartet auf ff-Merge.
