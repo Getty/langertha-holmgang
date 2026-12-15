@@ -1,0 +1,31 @@
+---
+class: standard
+completed: 2026-12-15T08:35:00Z
+created: 2026-12-15T06:17:28Z
+id: 138
+priority: low
+started: 2026-12-15T08:08:38Z
+status: done
+tags:
+- report
+- bug
+title: 'Report: base64 inside JSON-string tool arguments, image-named keys in transcript
+  tool_use input, other model texts still refused'
+updated: 2026-12-15T08:35:00Z
+---
+
+Leftovers from k137: (1) on the OpenAI wire a tool call's arguments in the transcript are one JSON string; a base64 body inside it is neither redacted nor refused (the base64 rule only matches a text that is base64 as a whole), so with --transcript the body stays in the report. (2) in a kept transcript a tool_use input key named inline_data, inlineData, b64_json or source with type base64 is still refused - telling it from a real provider block needs its position in the message. (3) still refused although they come from the model: calls[].tool, sim_gap texts, rules[].reason, error. (4) hash keys are never tested by the image rule; testing or redacting a key needs a new form (a key cannot be null) - describe what the code does in ADR 0006 rather than change it unless a case needs it. Code: Report.pm (_redact_texts, _image_block, _any).
+
+2026-12-15 08:12 Start (holmgang-worker, worktree k138-redact on f7447f9): read the card, ADR 0006 with k90/k119/k137/k98, Report.pm. Plan: (1) JSON-string texts decoded and walked for base64/data: URL in calls[].args and transcript; (2) tool_use input walked as model data in _redact_texts and _any; (3) calls[].tool and calls[].sim_gap redacted, rules[].reason/rules[].sim_gap/error stay refused; (4) keys described, not changed. Red tests first.
+
+2026-12-15 08:14 Red: three new subtests in t/report/build.t (JSON texts in calls[].args and the OpenAI transcript arguments; provider-block keys inside a tool_use input; calls[].tool and calls[].sim_gap redacted, rules[].sim_gap/rules[].reason/error still refused) fail on the unchanged Report.pm: 9/19, 4/14 and 7/8 assertions red, the last dies after its add_run is refused. Every older subtest green.
+
+2026-12-15 08:17 Fix in Report.pm: _image_kind (data-url, base64-like, and with json => 1 a text that is valid JSON - object, list or string - decoded and every value tested, nested JSON too; kind of what it holds, data-url first; keys inside untested); _redact_texts passes json => 1 (transcript and calls only; diff and answer unchanged); tool_use input walked with blocks => 0 in _redact_texts and in _any via the transcript spec (tool_use => 1), so it reads back; _calls redacts args, sim_gap, tool; sim_gaps keeps a call whose gap was redacted (gap null). Refused as before: rules[].reason, rules[].sim_gap, error (not written by the model). build.t green 18/18; mutations (no tool_use in the spec, no gap_redacted) each turn a new subtest red.
+
+2026-12-15 08:19 Fertig zur Prüfung. PERL5LIB=<core>/lib prove -lr t/report/ t/cli/: Files=13, Tests=397, PASS, nothing skipped (baseline before the change 394, PASS). Changed: lib/Langertha/Holmgang/Report.pm (code + POD IMAGES/add_run), t/report/build.t (three new subtests, no old assertion changed). Runner and the outgoing-request checks untouched. Not committed; ADR 0006 amendment text is in the worker report. Open: JSON texts not decoded on read and not in diff/answer; Gemini functionCall.args and Ollama hash arguments not recognised by position (only tool_use).
+
+2026-12-15 08:22 Committed as f1f0bb4 on branch k138-redact (on f7447f9 = main). Not on main yet.
+
+2026-12-15 08:34 Landed on main as f1f0bb4.
+
+Landed on main as f1f0bb4
