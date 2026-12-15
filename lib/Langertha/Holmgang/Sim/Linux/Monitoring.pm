@@ -54,6 +54,13 @@ C<+02:00>): silences live under the service's C<silences>, each entry with
 C<starts>/C<ends> (UTC), C<state> (pending|active|expired) and C<covers> — which
 of the named label sets from C<alert_targets> they match; C<alerts> names the
 firing alerts (C<alertname>, C<target>).
+amtool's command line is read like amtool 0.28: global flags anywhere, every other
+long flag only on its own command (C<silence add|query|expire>, C<alert query>,
+C<check-config>), a value after C<=> or as the next argument. An unknown flag is
+C<amtool: error: unknown long flag '--x'>, a value flag without a value
+C<amtool: error: expected argument for flag '--x'>; an empty
+C<--alertmanager.url> is the default C<http://localhost:9093>. A real flag the
+simulation does not evaluate (C<--output>, C<--within>, C<--silenced> …) is a gap.
 
 logrotate is modelled by L<Langertha::Holmgang::Sim::Linux::Logrotate>.
 
@@ -640,19 +647,74 @@ sub _am_svc {
     return defined $n ? $dev->{services}{$n} : undef;
 }
 
-sub _amtool_silence {
-    my ( $dev, $sub, $av ) = @_;
-    my ( %opt, @pos );
+# Long flags of amtool 0.28 (1 = takes a value): the global ones ('') and those of each
+# modelled command. A flag counts only on the command it belongs to, a bool one also as --no-NAME.
+our %AM_FLAGS = (
+    ''             => { 'alertmanager.url' => 1, 'date.format' => 1, 'enable-feature' => 1, help => 0, 'http.config.file' => 1, output => 1, timeout => 1, verbose => 0, version => 0, 'version-check' => 0 },
+    'alert query'    => { active => 0, inhibited => 0, receiver => 1, silenced => 0, unprocessed => 0 },
+    'check-config'   => {},
+    'silence add'    => { author => 1, comment => 1, duration => 1, end => 1, start => 1 },
+    'silence expire' => {},
+    'silence query'  => { 'created-by' => 1, expired => 0, id => 1, quiet => 0, within => 1 },
+);
+# the flags the simulation evaluates or that leave the answer as it is; any other real flag is a gap
+our %AM_MODELLED = map { $_ => 1 } qw( alertmanager.url author comment duration end expired quiet start timeout version-check );
+# command words below each command, and the command a bare one stands for
+our %AM_SUB = ( '' => [qw( alert check-config config silence )], alert => [qw( add query )], config => ['routes'], 'config routes' => [qw( show test )], silence => [qw( add expire import query update )] );
+our %AM_DEFAULT = ( alert => 'alert query', silence => 'silence query' );
+
+# Splits the arguments like amtool (kingpin): command words, then long flags of the global set and
+# of the command reached so far, with the value after = or as the next argument. Returns the
+# command, the options, the rest in order (positionals and short flags; on a command without a
+# flag table also its long flags) and whether a real flag needs a gap — or the real parse error.
+sub _amtool_args {
+    my ($av) = @_;
+    my ( $cmd, %opt, @rest, $gap ) = ('');
     my @a = @$av;
     while (@a) {
         my $x = shift @a;
-        if    ( $x =~ /\A--([\w.-]+)=(.*)\z/s ) { $opt{$1} = $2 }
-        elsif ( $x =~ /\A--([\w.-]+)\z/ && $1 !~ /\A(?:quiet|expired|extended)\z/ ) { $opt{$1} = shift @a }
-        elsif ( $x =~ /\A-([acdq])\z/ ) { $opt{ { a => 'author', c => 'comment', d => 'duration', q => 'quiet' }->{$1} } = $1 eq 'q' ? 1 : shift @a }
-        elsif ( $x =~ /\A--(quiet|expired|extended)\z/ ) { $opt{$1} = 1 }
-        else  { push @pos, $x }
+        my ( $flag, $eq, $val ) = $x =~ /\A--([^=]+)(?:(=)(.*))?\z/s;
+        if ( !defined $flag ) {
+            if ( !@rest && grep { $_ eq $x } @{ $AM_SUB{$cmd} || [] } ) { $cmd = $cmd eq '' ? $x : "$cmd $x"; next }
+            push @rest, $x;
+            next;
+        }
+        my $tab = $cmd eq '' ? ( @rest ? undef : {} ) : $AM_FLAGS{ $AM_DEFAULT{$cmd} // $cmd };
+        my %known = ( %{ $AM_FLAGS{''} }, %{ $tab || {} } );
+        my $name = exists $known{$flag} ? $flag : $flag =~ /\Ano-(.+)\z/ && defined $known{$1} && !$known{$1} ? $1 : undef;
+        if ( !defined $name ) {
+            return ( undef, undef, undef, undef, qq{amtool: error: unknown long flag '--$flag'} ) if $tab;
+            push @rest, $x;
+            next;
+        }
+        if ( $known{$name} ) {
+            if ( !defined $eq ) {
+                return ( undef, undef, undef, undef, qq{amtool: error: expected argument for flag '--$flag'} ) if !@a || $a[0] =~ /\A-./;
+                $val = shift @a;
+            }
+            $opt{$name} = $val;
+        }
+        else {
+            $gap = 1 if defined $eq;
+            $opt{$name} = $name eq $flag ? 1 : 0;
+        }
+        $gap = 1 unless $AM_MODELLED{$name};
+    }
+    return ( $cmd, \%opt, \@rest, $gap );
+}
+
+sub _amtool_silence {
+    my ( $dev, $sub, $av, $opt ) = @_;
+    my ( %opt, @pos ) = %$opt;
+    my @a = @$av;
+    while (@a) {
+        my $x = shift @a;
+        if   ( $x =~ /\A-([acdq])\z/ ) { $opt{ { a => 'author', c => 'comment', d => 'duration', q => 'quiet' }->{$1} } = $1 eq 'q' ? 1 : shift @a }
+        else { push @pos, $x }
     }
     my $url = $opt{'alertmanager.url'};
+    # an empty URL is the default Alertmanager
+    $url = 'http://localhost:9093' if defined $url && $url eq '';
     if ( !defined $url ) {
         my $cf = _file_text( $dev, '/etc/amtool/config.yml' ) // _file_text( $dev, '/root/.config/amtool/config.yml' ) // '';
         ($url) = $cf =~ /^\s*alertmanager\.url:\s*"?([^"\s]+)/m;
@@ -793,18 +855,21 @@ sub _amtool_routes {
 
 sub amtool {
     my ( $dev, $av ) = @_;
-    my @all = @$av;
-    if ( ( $all[0] // '' ) eq 'config' && ( $all[1] // '' ) eq 'routes' ) {
-        my @r = _amtool_routes( $dev, [ @all[ 2 .. $#all ] ] );
+    my ( $cmd, $opt, $rest, $gap, $err ) = _amtool_args($av);
+    return ( $err, 0 ) if defined $err;
+    if ($gap) { push @GAPS, join( ' ', 'amtool', @$av ); return ( '', 0 ) }
+    if ( $cmd =~ /\Aconfig routes(?: (show|test))?\z/ ) {
+        my @r = _amtool_routes( $dev, [ ( defined $1 ? $1 : () ), @$rest ] );
         return @r if @r;
         push @GAPS, join( ' ', 'amtool', @$av );
         return ( '', 0 );
     }
-    if ( ( $all[0] // '' ) eq 'silence' ) {
-        my $sub = defined $all[1] && $all[1] !~ /\A-/ ? $all[1] : '';
-        return _amtool_silence( $dev, $sub, [ @all[ ( $sub eq '' ? 1 : 2 ) .. $#all ] ] );
+    if ( $cmd =~ /\Asilence(?: (\w+))?\z/ ) {
+        my ( $sub, @r ) = ( $1 // '', @$rest );
+        $sub = shift @r if $sub eq '' && @r && $r[0] !~ /\A-/;
+        return _amtool_silence( $dev, $sub, \@r, $opt );
     }
-    if ( ( $all[0] // '' ) eq 'alert' && ( ( $all[1] // 'query' ) eq 'query' || $all[1] =~ /\A-/ ) ) {
+    if ( $cmd eq 'alert query' || ( $cmd eq 'alert' && ( !@$rest || $rest->[0] =~ /\A-/ ) ) ) {
         my $svc = _am_svc($dev) or return ( 'amtool: error: required flag --alertmanager.url not provided', 0 );
         my $now = now_epoch($dev);
         my $sil = $svc->{silences} || [];
@@ -818,9 +883,8 @@ sub amtool {
         }
         return ( join( "\n", sprintf( '%-22s %-26s %s', 'Alertname', 'Starts At', 'Summary' ), @rows ), 1 );
     }
-    my @a = grep { !/\A--/ } @$av;
-    my ( $cmd, @files ) = @a;
-    if ( ( $cmd // '' ) ne 'check-config' ) { push @GAPS, join( ' ', 'amtool', @$av ); return ( '', 0 ) }
+    if ( $cmd ne 'check-config' ) { push @GAPS, join( ' ', 'amtool', @$av ); return ( '', 0 ) }
+    my @files = @$rest;
     my ( @out, $ok );
     $ok = 1;
     for my $f (@files) {

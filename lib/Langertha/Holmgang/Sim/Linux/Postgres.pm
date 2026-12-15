@@ -42,7 +42,9 @@ C<services> (name in C<postgres.service>).
     tables:    { appdb.app.orders: { owner: app_owner, n_live_tup: 1200, n_dead_tup: 0, size: 80M, reloptions: [] } }
     grants:    { "table:appdb.app.orders": { report: [SELECT] }, "schema:appdb.app": {…}, "database:appdb": {…} }
     default_acl: [ { role: app_owner, schema: app, db: appdb, on: tables, grantee: report, privs: [SELECT] } ]
-    slots:     { replica_a: { type: physical, active: true, retained: 64M } }
+    slots:     { replica_a: { type: physical, active: true, retained: 64M },
+                 logical_a: { type: logical, plugin: pgoutput, datoid: 16384, database: appdb,
+                              restart_lsn: 0/3000000, confirmed_flush_lsn: 0/3000000 } }
     activity:  [ { pid: 4001, count: 96, usename: api, datname: appdb, client_addr: 10.20.0.11, application_name: api,
                    state: idle, host: app1, service: api } ]     # count: this many identical connections from pid on
 
@@ -612,7 +614,8 @@ sub _view {
               # ein physischer Slot hat kein Plugin, keine Datenbank und kein confirmed_flush_lsn (NULL)
               ( ( $s->{type} // q{physical} ) eq q{physical}
                 ? ( plugin => undef, datoid => undef, database => undef, confirmed_flush_lsn => undef )
-                : ( ( map { exists $s->{$_} ? ( $_ => $s->{$_} ) : () } qw( plugin database ) ), confirmed_flush_lsn => $s->{confirmed_flush_lsn} // $s->{restart_lsn} // q{0/3000000} ) ),
+                : ( plugin => $s->{plugin}, datoid => $s->{datoid}, database => $s->{database},
+                    confirmed_flush_lsn => $s->{confirmed_flush_lsn} // $s->{restart_lsn} // q{0/3000000} ) ),
               xmin => undef, catalog_xmin => undef, two_phase => q{f},
               restart_lsn => $s->{restart_lsn} // '0/3000000', wal_status => $s->{invalidated} ? 'lost' : _bytes( $s->{retained} ) > 10 * 1024**3 ? 'extended' : 'reserved',
               _retained => _bytes( $s->{retained} ) } } sort keys %{ $pg->{slots} || {} } ];

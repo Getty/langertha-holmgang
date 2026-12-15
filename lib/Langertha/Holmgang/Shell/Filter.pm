@@ -62,6 +62,16 @@ sub _cut {
 # %= ++ --), if/else, for (k in a), print/printf, length, int, substr, tolower, toupper;
 # was darueber hinausgeht (andere Funktionen, Umleitungen, getline), ist eine Luecke (undef)
 # statt einer stillen Leerstelle.
+sub _awk_newline_continues {
+    my ( $left, $right ) = @_;
+    return 1 unless $left && $right;
+    return 1 if $left->[0] eq 'name' && $left->[1] =~ /\A(?:else|if|for|BEGIN|END)\z/;
+    return 1 if $left->[0] eq 'op' && $left->[1] =~ /\A(?:,|&&|\|\||\+|-|\*|\/|%|==|!=|<=|>=|<|>|~|!~|=|\+=|-=|\*=|\/=|%=|\$|\(|\[)\z/;
+    return 1 if $right->[0] eq 'name' && $right->[1] eq 'else';
+    return 1 if $right->[0] eq 'op' && $right->[1] =~ /\A(?:,|&&|\|\||\+|-|\*|\/|%|==|!=|<=|>=|<|>|~|!~|=|\+=|-=|\*=|\/=|%=|\(|\[|\{)\z/;
+    return 0;
+}
+
 sub _awk {
     my ( $lines, @a ) = @_;
     my ( $sep, $prog, %var, %arr );
@@ -75,19 +85,39 @@ sub _awk {
     return ( 'usage: awk [-F fs][-v var=value][prog | -f progfile][file ...]', 0 ) unless defined $prog;
     my $ofs = ' ';
     # Tokens: Zahlen, Texte, /re/, $, Namen, Operatoren, { } ( ) ; ,
-    my @t;
+    my @lex;
     my $s = $prog;
     my $prev = '';
     while ( length $s ) {
-        if    ( $s =~ s/\A\s+// ) { next }
-        elsif ( $s =~ s/\A"((?:[^"\\]|\\.)*)"// ) { ( my $v = $1 ) =~ s/\\n/\n/g; $v =~ s/\\t/\t/g; $v =~ s/\\(.)/$1/g; push @t, [ 'str', $v ] }
-        elsif ( $prev !~ /\A(?:num|str|name|\)|field)\z/ && $s =~ s{\A/((?:[^/\\]|\\.)*)/}{} ) { push @t, [ 're', $1 ] }
-        elsif ( $s =~ s/\A(\d+(?:\.\d+)?)// ) { push @t, [ 'num', $1 ] }
-        elsif ( $s =~ s/\A([A-Za-z_]\w*)// ) { push @t, [ 'name', $1 ] }
-        elsif ( $s =~ s/\A(\+\+|--|\+=|-=|\*=|\/=|%=|==|!=|<=|>=|!~|&&|\|\||[<>~!\$(){};,=+*\/%\[\]-])// ) { push @t, [ 'op', $1 ] }
+        if    ( $s =~ s/\A[^\S\r\n]+// ) { next }
+        elsif ( $s =~ s/\A(?:\r?\n)+// ) { push @lex, [ 'nl', '' ]; next }
+        elsif ( $s =~ s/\A"((?:[^"\\]|\\.)*)"// ) { ( my $v = $1 ) =~ s/\\n/\n/g; $v =~ s/\\t/\t/g; $v =~ s/\\(.)/$1/g; push @lex, [ 'str', $v ] }
+        elsif ( $prev !~ /\A(?:num|str|name|\)|field)\z/ && $s =~ s{\A/((?:[^/\\]|\\.)*)/}{} ) { push @lex, [ 're', $1 ] }
+        elsif ( $s =~ s/\A(\d+(?:\.\d+)?)// ) { push @lex, [ 'num', $1 ] }
+        elsif ( $s =~ s/\A([A-Za-z_]\w*)// ) { push @lex, [ 'name', $1 ] }
+        elsif ( $s =~ s/\A(\+\+|--|\+=|-=|\*=|\/=|%=|==|!=|<=|>=|!~|&&|\|\||[<>~!\$(){};,=+*\/%\[\]-])// ) { push @lex, [ 'op', $1 ] }
         else { return (undef) }
-        $prev = $t[-1][0] eq 'op' ? $t[-1][1] : $t[-1][0];
-        $prev = 'field' if $t[-1][0] eq 'num' && @t > 1 && $t[-2][0] eq 'op' && $t[-2][1] eq '$';
+        $prev = $lex[-1][0] eq 'op' ? $lex[-1][1] : $lex[-1][0];
+        $prev = 'field' if $lex[-1][0] eq 'num' && @lex > 1 && $lex[-2][0] eq 'op' && $lex[-2][1] eq '$';
+    }
+    my @t;
+    my ( $blocks, $round, $square ) = ( 0, 0, 0 );
+    for my $n ( 0 .. $#lex ) {
+        my $tok = $lex[$n];
+        if ( $tok->[0] eq 'nl' ) {
+            next unless $blocks && !$round && !$square;
+            next if _awk_newline_continues( $t[-1], $lex[ $n + 1 ] );
+            push @t, [ 'op', ';' ];
+            next;
+        }
+        push @t, $tok;
+        next unless $tok->[0] eq 'op';
+        $blocks++ if $tok->[1] eq '{';
+        $blocks-- if $blocks && $tok->[1] eq '}';
+        $round++  if $tok->[1] eq '(';
+        $round--  if $round && $tok->[1] eq ')';
+        $square++ if $tok->[1] eq '[';
+        $square-- if $square && $tok->[1] eq ']';
     }
     my $i = 0;
     my $peek = sub { my $k = $t[$i]; $k && ( @_ ? $k->[0] eq 'op' && $k->[1] eq $_[0] : 1 ) };
@@ -474,7 +504,10 @@ C<~>/C<!~> with C</re/>, C<&&>, C<||>, C<!>, parentheses, C<NR>, C<NF>, C<$N>, C
 C<+ - * / %>, C<length>, C<int>, C<substr>, C<tolower>, C<toupper>; variables and arrays
 (C<a[k]>, C<k in a>), assignments C<= += -= *= /= %= ++ -->, C<if/else>, C<for (k in a)>,
 C<END>; actions C<print> with fields, literals and concatenation, comma as OFS, C<printf>;
-other functions, C<while>, C<?:>, redirections and C<getline> are a gap),
+unquoted LF or CRLF inside action blocks separates statements only where the grammar permits
+(it is whitespace after C<else>, a comma, C<&&>/C<||>, other operators, or inside
+parentheses/brackets, and before C<else> or an opening block); other functions,
+C<while>, C<?:>, redirections and C<getline> are a gap),
 C<tr> (ranges, classes, C<-c>/C<-d>/C<-s>), C<fold> (C<-w N>, C<-s>), C<cat>.
 Returns C<( $text, $ok )>, or C<( undef )> when the
 command (or this program of it) is not modelled here.
