@@ -1,0 +1,14 @@
+---
+class: standard
+created: 2026-12-15T07:22:00Z
+id: 141
+priority: low
+status: backlog
+tags:
+- simulator
+title: 'RouterOS simulator: /interface reset-counters, and layouts from k105 that
+  need a real device'
+updated: 2026-12-15T07:22:00Z
+---
+
+Leftovers from k105. /interface reset-counters answers "bad command name reset-counters" although RouterOS has it (model it or make it a gap). Unverified, taken from documentation examples only: the shrink rule of the last five /interface print stats columns (one doc example), flag column alignment with a fixed place per flag (the hotspot example disagrees), numbering under where (kept the simulator convention), index width from 10 OSPF neighbours, flag legend order X, I, D, static hiding dynamic rules, D on every OSPF neighbour, which keys as-value shows, .id from the position in lower-case hex, several entries joined with ;, as-value in the OSPF menu; get with a wrong number or unknown property stays a gap (error wording unknown). Needs output from a real RouterOS 7 device (like k118). Code: Sim/RouterOS.pm.
