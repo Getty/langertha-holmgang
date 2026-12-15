@@ -1,0 +1,19 @@
+---
+block_reason: 'Public-API-Entscheidung: Name und Ausgabe eines neuen CLI-Befehls zum
+  Nachbewerten — braucht ADR-0009-Amendment'
+blocked: true
+class: standard
+created: 2026-12-03T07:23:45Z
+id: 96
+priority: medium
+status: backlog
+tags:
+- wish
+title: Command to regrade a stored report against the current cases, with old/new
+  comparison
+updated: 2026-12-15T01:29:44Z
+---
+
+Grader->replay exists but nothing calls it. Wish: a CLI command that replays the recorded calls of each repetition in a report against today's suites and prints which repetitions change status and why (rule that flipped), plus counts per target. Limits to state: sandbox runs, turn limit, uncertain depends on today's sim gaps; cases renamed or removed counted as not replayable.
+
+2026-12-15 01:29 Einordnung (Hauptsitzung, 2026-12-15): Ein neuer CLI-Befehl ist öffentliche API (Name, Optionen, Exit-Codes, Ausgabeformat) — ADR-0009-Amendment nötig. Grader->replay existiert. Empfehlung (meine): 'holmgang regrade REPORT --suite ...' mit Tabelle je Ziel (gleich/geändert/nicht nachspielbar) und Liste der gekippten Wiederholungen mit der Regel, die kippte; nicht nachspielbar: Sandbox-Läufe, umbenannte/entfernte Fälle, turn_limit; uncertain hängt an heutigen sim_gaps und wird als solches markiert. Exit 1, wenn sich ein Status ändert (für CI).
