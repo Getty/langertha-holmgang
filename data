@@ -1,0 +1,33 @@
+---
+class: standard
+completed: 2026-12-15T08:21:28Z
+created: 2026-12-15T04:47:56Z
+id: 133
+priority: low
+started: 2026-12-15T07:21:14Z
+status: done
+tags:
+- simulator
+- bug
+title: 'Redis simulator: writes on unknown keys of a partial store, FLUSHALL arguments
+  and save, missing-key argument errors, EXISTS with several keys'
+updated: 2026-12-15T08:21:28Z
+---
+
+Leftovers from k128, checked against redis 7.0.15: on a partial store (keys.dbN above what data knows) SET, HSET, LPUSH/RPUSH and the INCR family on a key data does not know still count it as a new key and INCR starts from 0 - the same kind of fault as the read gap k128 closed; FLUSHALL/FLUSHDB accept any argument (real: only ASYNC|SYNC, else ERR syntax error); with save points configured the real FLUSHALL in 7.0 saves at once, the simulator does not, so a restart brings back the old key count; GET, EXISTS, TTL, TYPE without a key answer instead of the arity error; EXISTS with several keys counts only the first. Code: Sim/Linux/Redis.pm.
+
+2026-12-15 04:52 Aus k129 (redis 7.0.15 im Container belegt): redis-cli -u redis://:pw@host (leerer Benutzer) scheitert echt mit 'AUTH failed: WRONGPASS …', der Simulator authentifiziert.
+
+2026-12-15 07:23 Start: Worktree k133-redis auf ecc3869. Plan: Wortlaute in redis 7.0.15 belegen (Einmal-Container, --network none, Unix-Socket), dann rote Tests, dann Fix in Sim/Linux/Redis.pm.
+
+2026-12-15 07:33 Belegt in redis 7.0.15 (Einmal-Container): GET/TTL/TYPE ohne/mit 2 Schluesseln und EXISTS ohne -> ERR wrong number of arguments for '<cmd>' command; EXISTS a b a nope -> 3; FLUSHALL/FLUSHDB foo, ASYNC SYNC -> ERR syntax error; FLUSHALL mit save-Punkten sichert sofort (DB saved on disk, rdb_changes 0, LASTSAVE neu; Neustart nach SHUTDOWN NOSAVE laedt 0 Schluessel); scheitert die Sicherung: OK, Status bleibt ok, kein MISCONF; SET NX/XX/GET wie Redis (NX GET auf vorhandenen: alter Wert, nicht gesetzt; GET auf Liste: WRONGTYPE; doppelte gleiche Option erlaubt; EX 0 -> invalid expire time in 'set' command); -u redis://:pw@ -> 'AUTH failed: WRONGPASS invalid username-password pair or user is disabled.', danach laeuft der Befehl ohne Anmeldung (NOAUTH bzw. PONG ohne requirepass) und ohne SELECT. -a pw ohne requirepass -> 'AUTH failed: ERR AUTH <password> called without any password configured …', dann PONG. Rote Tests in t/sim/redis_data.t (8 Subtests), Fix in Sim/Linux/Redis.pm, redis_data.t gruen.
+
+2026-12-15 07:42 Fertig zur Pruefung. Worktree .claude/worktrees/k133-redis (Branch k133-redis auf ecc3869), nicht committet. Geaendert: lib/Langertha/Holmgang/Sim/Linux/Redis.pm (+POD), t/sim/redis_data.t (8 neue Subtests), t/sim/redis.t (eine Behauptung bewusst geaendert: SET probe nach dem Neustart auf einem Bestand, der 0 von 1000 Schluesseln kennt, ist jetzt eine Luecke; SET auf einem bekannten Schluessel wird weiter geprueft). Ueber die Karte hinaus, im selben Codepfad: SET-Optionen NX/XX/GET/EX/PX/EXAT/PXAT/KEEPTTL geprueft wie 7.0.15, Stelligkeit von SET/SETEX/EXPIRE, -u redis://pw@host (Passwort ohne Benutzer) wird gelesen, -a ohne requirepass meldet 'AUTH failed: ERR AUTH <password> called without …', ein falsches Passwort laesst den Befehl ohne Anmeldung laufen (NOAUTH) statt abzubrechen. Belegt: jede Antwort gegen redis 7.0.15 im Einmal-Container. PERL5LIB=core prove -lr t/sim/: Files=76, Tests=2744, PASS. Weitere Abweichungen (nicht behoben): EXPIRE ignoriert NX/XX/GT/LT und unbekannte Optionen ('ERR Unsupported option foo'), EXPIRE <=0 loescht in echt den Schluessel; FLUSHALL/FLUSHDB pruefen kein MISCONF; --user mit anderem Namen als default/leer wird wie default behandelt (ACL-Benutzer nicht nachgebildet); NOAUTH wird vor der Stelligkeit geprueft, Redis prueft die Stelligkeit zuerst; RedisService.pm ignoriert -u.
+
+2026-12-15 07:56 Committed as 95e75e2 on branch k133-redis, rebased onto k105-routeros (146c48e). Not on main yet.
+
+2026-12-15 08:17 Vollsuite auf dem Kettenkopf f7447f9 (k132, k93 T2, k105, k133, k134) grün: Files=145, Tests=4861, PASS; übersprungen nur die drei Umgebungs-Tests. Wartet auf ff-merge von main.
+
+2026-12-15 08:21 Landed on main as 95e75e2.
+
+Landed on main as 95e75e2
