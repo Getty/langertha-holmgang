@@ -52,19 +52,31 @@ receiver under the service's C<_routes> (effective C<repeat_interval>,
 C<group_wait>, C<group_interval>, C<group_by>; subroutes inherit).
 B<amtool config routes> [C<show>] prints the routing tree and C<amtool config
 routes test [--verify.receivers=LIST] LABEL…> the receivers an alert reaches,
-from C<--config.file> or else the running configuration; a config that does
-not load is an C<amtool: error>.
+from C<--config.file> or else the configuration the Alertmanager under the URL runs (a
+request like C<config show>); without either C<amtool: error: You have to specify one of
+--config.file or --alertmanager.url flags.>; a config that does not load is an C<amtool: error>.
 B<amtool silence add|query|expire> and C<amtool alert query> (with
 C<--alertmanager.url> or F</etc/amtool/config.yml>, else C<required flag
 --alertmanager.url not provided>; comment required; times RFC 3339 read like Go's
 C<time.Parse>, with its error texts; an empty C<--start>/C<--end> counts as not given;
-C<--duration> as a Go duration, device clock in C<tz>, default the
+C<--duration> read like Prometheus' C<model.ParseDuration> — whole numbers of C<y> (365 days),
+C<w>, C<d>, C<h>, C<m>, C<s>, C<ms>, the biggest unit first, with its error texts, 0 is
+C<silence duration must be greater than 0>, a duration below one second a gap; device clock in
+C<tz>, default the
 local time of the device, CEST or CET): silences live under the service's C<silences>, each entry with
 C<starts>/C<ends> (UTC), C<state> (pending|active|expired) and C<covers> — which
 of the named label sets from C<alert_targets> they match; C<alerts> names the
 firing alerts (C<alertname>, C<target>, optional C<summary> and C<since>, the start as
-C<2026-10-24 06:58:12 UTC>). silence add checks its arguments before it connects.
-The request goes to C<http://localhost|127.0.0.1|[::1]> with an optional port: a stopped
+C<2026-10-24 06:58:12 UTC>). silence add checks its arguments before it connects; amtool
+refuses only a start after the end, Alertmanager then a start not before the end and an end in
+the past (C<[POST /silences][400] postSilencesBadRequest  Failed to create silence: …>).
+silence expire sends one request per ID in order: an ID that is no UUID is
+C<deleteSilence (status 422): {}>, an unknown one C<[404] deleteSilenceNotFound>; expiring sets
+the end to now (a pending silence starts now too), an expired one stays as it is.
+C<silence query -q> prints the IDs in the order of the API: active ones by end, pending ones by
+start, expired ones the latest end first.
+The request goes to C<http://localhost|127.0.0.1|[::1]> with an optional port and an optional
+C</> at the end: a stopped
 or missing Alertmanager, or another port than 9093, is C<amtool: error: Get|Post|Delete
 "URL…": dial tcp ADDR: connect: connection refused> with the request amtool sends; another
 host, https or a path is a gap.
@@ -414,7 +426,7 @@ sub http {
             my $lab = { %{ $t->{ $a->{target} // '' } || {} }, alertname => $a->{alertname} };
             my @by = map { $_->{id} } grep { $_->{state} eq 'active' && _am_matches( $_->{_matchers}, $lab ) } @$sil;
             next if @by && ( $qs{silenced} // 'true' ) eq 'false';
-            my ( $slug, $ok ) = _amtool_routes( $dev, [ 'test', map {"$_=$lab->{$_}"} sort keys %$lab ] );
+            my ( $slug, $ok ) = _amtool_routes( $dev, [ 'test', map {"$_=$lab->{$_}"} sort keys %$lab ], 'http://localhost:9093' );
             return unless $ok;
             my $since = $a->{since} // '2026-10-24 06:58:12 UTC';
             $since =~ s/\A(\S+) (\S+) UTC\z/$1T$2Z/;
@@ -720,13 +732,44 @@ sub _go_path_escape {
 
 sub _iso { my @t = gmtime $_[0]; return sprintf '%04d-%02d-%02dT%02d:%02d:%02dZ', $t[5] + 1900, $t[4] + 1, @t[ 3, 2, 1, 0 ] }
 
-# Go-Dauer: 2h, 90m, 1h30m, 45s
-sub _godur {
-    my ($d) = @_;
-    return undef unless defined $d && $d =~ /\A(?:\d+(?:\.\d+)?(?:h|m|s|ms))+\z/;
-    my $t = 0;
-    while ( $d =~ /(\d+(?:\.\d+)?)(ms|h|m|s)/g ) { $t += $1 * { h => 3600, m => 60, s => 1, ms => 0.001 }->{$2} }
-    return int $t;
+# The units of Prometheus' model.ParseDuration, biggest first: name, milliseconds, the highest
+# count before the duration leaves Go's time.Duration (2^63 ns divided by the unit)
+our @PROM_UNITS = ( [ y => 31536000000, 292 ], [ w => 604800000, 15250 ], [ d => 86400000, 106751 ], [ h => 3600000, 2562047 ],
+    [ m => 60000, 153722867 ], [ s => 1000, 9223372036 ], [ ms => 1, 9223372036854 ] );
+
+# Prometheus' model.ParseDuration, as amtool reads --duration: ( milliseconds ) or ( undef, its
+# error text ). Whole numbers, each unit at most once and the biggest first; a bare 0 is fine
+sub _prom_duration {
+    my ($s) = @_;
+    return 0 if $s eq '0';
+    return ( undef, 'empty duration string' ) if $s eq '';
+    my @invalid = ( undef, 'not a valid duration string: ' . _go_strquote($s) );
+    my ( $rest, $ms, $last ) = ( $s, 0, -1 );
+    while ( length $rest ) {
+        $rest =~ s/\A([0-9]+)// or return @invalid;
+        # what strconv.ParseUint takes: at most 2^64 - 1
+        my $v = $1 =~ s/\A0+(?=[0-9])//r;
+        return @invalid if length $v > 20 || length $v == 20 && $v gt '18446744073709551615';
+        $rest =~ s/\A([^0-9]+)// or return @invalid;
+        my $u = $1;
+        my ($i) = grep { $PROM_UNITS[$_][0] eq $u } 0 .. $#PROM_UNITS;
+        return ( undef, 'unknown unit ' . _go_strquote($u) . ' in duration ' . _go_strquote($s) ) unless defined $i;
+        return @invalid if $i <= $last;
+        $last = $i;
+        return ( undef, 'duration out of range' ) if $v > $PROM_UNITS[$i][2];
+        $ms += $v * $PROM_UNITS[$i][1];
+        return ( undef, 'duration out of range' ) if $ms > $PROM_UNITS[-1][2];
+    }
+    return $ms;
+}
+
+# Go's %q (strconv.Quote): \" and \\, the named control escapes, other control bytes as \xNN
+sub _go_strquote {
+    my ($s) = @_;
+    my %named = ( "\a" => 'a', "\b" => 'b', "\f" => 'f', "\n" => 'n', "\r" => 'r', "\t" => 't', "\x0b" => 'v' );
+    $s =~ s/(["\\])/\\$1/g;
+    $s =~ s/([\x00-\x1f\x7f])/defined $named{$1} ? "\\$named{$1}" : sprintf '\\x%02x', ord $1/ge;
+    return qq{"$s"};
 }
 
 # Matcher: name=wert, name!=wert, name=~re, name!~re (Wert ggf. in Anfuehrungszeichen)
@@ -897,6 +940,14 @@ sub _am_filter_args {
     return @p;
 }
 
+# Whether Alertmanager takes ID as a UUID (Go's uuid.Parse): dashed, in braces, as urn:uuid: or as
+# 32 hex digits, in either case
+sub _am_uuid_ok {
+    my ($id) = @_;
+    my $d = qr/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/;
+    return $id =~ /\A(?:$d|\{$d\}|(?i:urn:uuid:)$d|[0-9A-Fa-f]{32})\z/ ? 1 : 0;
+}
+
 sub _am_quote { my ($v) = @_; $v =~ s/(["\\])/\\$1/g; $v =~ s/\n/\\n/g; return qq{"$v"} }
 
 # amtool's request (METHOD, PATH) to the Alertmanager at URL: ( service ) when it answers,
@@ -1038,7 +1089,7 @@ sub _amtool_silence {
     return ( 'amtool: error: required flag --alertmanager.url not provided', 0 ) unless defined $url;
     my $gap = sub { push @GAPS, join( ' ', 'amtool silence', $sub, @$av ); return ( '', 0 ) };
     my $now = now_epoch($dev);
-    my ( $svc, $err, @m, $start, $end );
+    my ( $svc, $err, @m, $start, $end, $sub_second );
     if ( $sub eq 'add' ) {
         # amtool's own checks, in its order, before it sends anything
         my ( $mf, $bad ) = _am_filter( \@pos );
@@ -1050,12 +1101,18 @@ sub _amtool_silence {
         if ( length( $opt{start} // '' ) ) { ( $start, $err ) = _go_rfc3339( $opt{start} ); return ( "amtool: error: $err", 0 ) if $err }
         if ( length( $opt{end} // '' ) ) { ( $end, $err ) = _go_rfc3339( $opt{end} ); return ( "amtool: error: $err", 0 ) if $err }
         else {
-            my $d = _godur( $opt{duration} // '1h' ) // return ( qq{amtool: error: time: invalid duration "$opt{duration}"}, 0 );
-            $end = $start + $d;
+            my ( $d, $derr ) = _prom_duration( $opt{duration} // '1h' );
+            return ( "amtool: error: $derr", 0 ) if $derr;
+            return ( 'amtool: error: silence duration must be greater than 0', 0 ) unless $d;
+            # the simulation counts in seconds; below one the latency of the request decides
+            $sub_second = $d < 1000;
+            $end        = $start + int( $d / 1000 );
         }
-        return ( 'amtool: error: silence cannot start after it ends', 0 ) if $end <= $start;
+        # amtool refuses only a start after the end; start equal to end is the server's to refuse
+        return ( 'amtool: error: silence cannot start after it ends', 0 ) if $end < $start;
         return ( 'amtool: error: comment required by config', 0 ) unless defined $opt{comment} && length $opt{comment};
         ( $svc, $err ) = _am_connect( $dev, $url, 'Post', '/api/v2/silences' ) or return $gap->();
+        return $gap->() if $svc && $sub_second;
     }
     elsif ( $sub eq 'query' ) {
         my $filter = join '&', map { 'filter=' . _go_query_escape($_) } _am_filter_args( \@pos );
@@ -1071,7 +1128,10 @@ sub _amtool_silence {
     my $sil = $svc->{silences} || [];
     $_ = _am_silence_view( $svc, $_, $now ) for @$sil;
     if ( $sub eq 'add' ) {
-        return ( 'amtool: error: silence cannot end in the past', 0 ) if $end <= $now;
+        # Alertmanager's checks, the order of the start first
+        my $refused = 'amtool: error: [POST /silences][400] postSilencesBadRequest  Failed to create silence: ';
+        return ( $refused . 'start time must be before end time', 0 ) if $end <= $start;
+        return ( $refused . "end time can't be in the past", 0 ) if $end <= $now;
         my $id = sprintf '%08x-%04x-4%03x-a%03x-%012x', 0x5e1e0000 + @$sil, 0x2026, scalar @$sil, 0x124, $start;
         push @{ $svc->{silences} //= [] }, _am_silence_view( $svc, { id => $id, matchers => [ map {"$_->{name}$_->{op}$_->{value}"} @m ], comment => $opt{comment},
             author => $opt{author} // 'root', _matchers => \@m, _start => $start, _end => $end }, $now );
@@ -1086,16 +1146,31 @@ sub _amtool_silence {
             my $s = $_;
             !grep { my $m = $_; !grep { $_->{name} eq $m->{name} && $_->{op} eq $m->{op} && $_->{value} eq $m->{value} } @{ $s->{_matchers} } } @$filter
         } @l;
-        return ( join( "\n", map { $_->{id} } @l ), 1 ) if $opt{quiet};
+        if ( $opt{quiet} ) {
+            # the order of the API: active ones by end, pending ones by start, expired ones the latest end first
+            my %rank = ( active => 0, pending => 1, expired => 2 );
+            my @api = map { $l[$_] } sort {
+                my ( $x, $y ) = ( $l[$a], $l[$b] );
+                $rank{ $x->{state} } <=> $rank{ $y->{state} }
+                    || ( $x->{state} eq 'active' ? $x->{_end} <=> $y->{_end} : $x->{state} eq 'pending' ? $x->{_start} <=> $y->{_start} : $y->{_end} <=> $x->{_end} )
+                    || $a <=> $b
+            } 0 .. $#l;
+            return ( join( "\n", map { $_->{id} } @api ), 1 );
+        }
         # the table sorted by end, matchers as Alertmanager prints them
         my @by_end = map { $l[$_] } sort { $l[$a]{_end} <=> $l[$b]{_end} || $a <=> $b } 0 .. $#l;
         return ( _am_table( [ 'ID', 'Matchers', 'Ends At', 'Created By', 'Comment' ],
             map { [ $_->{id}, join( ' ', map { $_->{name} . $_->{op} . _am_quote( $_->{value} ) } @{ $_->{_matchers} } ), $_->{ends} =~ s/T/ /r =~ s/Z\z/ UTC/r,
                 $_->{author}, $_->{comment} ] } @by_end ), 1 );
     }
-    # expire
+    # expire, one request per ID in order: an ID that is no UUID, then an unknown one, stops it; the
+    # end becomes now (a pending one starts now too), an expired one stays as it is
     for my $id (@pos) {
-        my ($s) = grep { $_->{id} eq $id } @$sil or return ( qq{silence $id not found}, 0 );
+        return ( 'amtool: error: [DELETE /silence/{silenceID}] deleteSilence (status 422): {}', 0 ) unless _am_uuid_ok($id);
+        my ($s) = grep { $_->{id} eq $id } @$sil or return ( 'amtool: error: [DELETE /silence/{silenceID}][404] deleteSilenceNotFound ', 0 );
+        next if $s->{state} eq 'expired';
+        $s->{_start}   = $now if $s->{state} eq 'pending';
+        $s->{_end}     = $now;
         $s->{_expired} = 1;
         _am_silence_view( $svc, $s, $now );
     }
@@ -1103,10 +1178,10 @@ sub _amtool_silence {
 }
 
 # amtool config routes [show] | config routes test [--verify.receivers=LISTE] LABEL…: Baum bzw.
-# Empfaenger aus --config.file oder der laufenden Konfiguration (--alertmanager.url); Matcher je
+# Empfaenger aus --config.file oder der laufenden Konfiguration des Alertmanagers unter URL; Matcher je
 # Route sortiert, ein Zweig nach dem ersten Treffer nur mit continue. () = Luecke
 sub _amtool_routes {
-    my ( $dev, $av ) = @_;
+    my ( $dev, $av, $url ) = @_;
     my ( $file, $verify, @pos );
     my @a = @$av;
     while (@a) {
@@ -1128,8 +1203,9 @@ sub _amtool_routes {
         return ( "amtool: error: open $file: no such file or directory", 0 ) unless defined $text;
     }
     else {
-        my $svc = _am_svc($dev) or return ( 'amtool: error: required flag --alertmanager.url not provided', 0 );
-        return unless $svc->{active};
+        return ( 'amtool: error: You have to specify one of --config.file or --alertmanager.url flags.', 0 ) unless defined $url;
+        my ( $svc, $err ) = _am_connect( $dev, $url, 'Get', '/api/v2/status' ) or return;
+        return ( $err, 0 ) unless $svc;
         my $main = $svc->{config_main} // ( ref $svc->{config} ? $svc->{config}[0] : $svc->{config} ) // return;
         $text = ( ref $svc->{running} eq 'HASH' ? $svc->{running}{$main} : undef ) // _file_text( $dev, $main ) // return;
     }
@@ -1210,13 +1286,8 @@ our %AM_MATCH_TYPE = ( '=' => 0, '!=' => 1, '=~' => 2, '!~' => 3 );
 sub _amtool_config_show {
     my ( $dev, $opt ) = @_;
     my $url = _am_url( $dev, $opt ) // return ( 'amtool: error: required flag --alertmanager.url not provided', 0 );
-    my ( $host, $port, $slash ) = $url =~ m{\Ahttp://(localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?(/?)\z} or return;
-    my $svc = _am_svc($dev);
-    if ( !$svc || !$svc->{active} || ( $port // 80 ) != 9093 ) {
-        return if $slash;
-        my $addr = ( $host eq '127.0.0.1' ? $host : '[::1]' ) . ':' . ( $port // 80 );
-        return ( qq{amtool: error: Get "$url/api/v2/status": dial tcp $addr: connect: connection refused}, 0 );
-    }
+    my ( $svc, $err ) = _am_connect( $dev, $url, 'Get', '/api/v2/status' ) or return;
+    return ( $err, 0 ) unless $svc;
     my $main = $svc->{config_main} // ( ref $svc->{config} ? $svc->{config}[0] : $svc->{config} ) // return;
     my $text = ( ref $svc->{running} eq 'HASH' ? $svc->{running}{$main} : undef ) // _file_text( $dev, $main ) // return;
     my $yaml = _am_config_yaml( $text, $main ) // return;
@@ -1917,7 +1988,8 @@ sub amtool {
         return ( '', 0 );
     }
     if ( $cmd =~ /\Aconfig routes(?: (show|test))?\z/ ) {
-        my @r = _amtool_routes( $dev, [ ( defined $1 ? $1 : () ), ( map { defined $opt->{$_} ? "--$_=$opt->{$_}" : () } qw( config.file verify.receivers ) ), @$rest ] );
+        my @r = _amtool_routes( $dev, [ ( defined $1 ? $1 : () ), ( map { defined $opt->{$_} ? "--$_=$opt->{$_}" : () } qw( config.file verify.receivers ) ), @$rest ],
+            _am_url( $dev, $opt ) );
         return @r if @r;
         push @GAPS, join( ' ', 'amtool', @$av );
         return ( '', 0 );

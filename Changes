@@ -220,8 +220,19 @@ Revision history for Langertha-Holmgang
     connects; --start and --end fail with Go's time.Parse messages, an
     empty one counts as not given; check-config counts the templates and
     reports them, a template the simulation cannot vouch for is a
-    simulation gap; config routes with an argument is "unexpected ARG". A
-    silence request over https or to another host is a simulation gap
+    simulation gap; config routes with an argument is "unexpected ARG",
+    without --config.file or a URL it is refused like amtool, with a URL it
+    connects like config show, and config show with a trailing slash on the
+    URL is no gap. A silence request over https or to another host is a
+    simulation gap. --duration accepts y, w, d, h, m, s and ms (biggest
+    unit first) with Alertmanager's error texts, a zero duration is refused
+    and one under a second is a gap; silence add with a start equal to the
+    end or an end in the past is refused with Alertmanager's 400 answers
+    (amtool itself only refuses a start after the end); silence expire
+    answers 422 for an ID that is no UUID and 404 deleteSilenceNotFound for
+    an unknown one, takes IDs in order, and the end of an expired silence is
+    the time it was expired; silence query -q prints the IDs in the order of
+    the API
   - holmgang run --transcript (Batch with_transcript): each repetition's
     transcript goes into the report, without the system prompt; a text in it
     that holds a data: URL or looks like raw base64 is null and named under
