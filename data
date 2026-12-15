@@ -1,0 +1,29 @@
+---
+claimed_at: 2026-12-15T05:39:27Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T05:39:27Z
+created: 2026-12-15T04:09:06Z
+id: 129
+priority: low
+started: 2026-12-15T04:48:04Z
+status: done
+tags:
+- simulator
+- decision
+title: 'Redis simulator: refuse redis-cli -a<password> written together, like redis-cli
+  7.0'
+updated: 2026-12-15T05:39:27Z
+---
+
+Split off k123, point 3. Real redis-cli 7.0.15 refuses the password attached to -a: redis-cli -afoo ping prints "Unrecognized option or bad number of args for: '-afoo'" and exits 1 (checked in a container). The simulator accepts it. Refusing it is more faithful, but a reference solution that uses the glued form would then fail lint and its case would no longer load; share/ and t/ use no glued -a, external suites were not checked. Options: (A) refuse like the real tool, after a lint run of the external suites shows no case uses the glued form (or with those cases fixed in their repositories); (B) keep accepting it and record it as a known deviation in the Redis POD. Recommendation of the main session (not the maintainer's decision): A after the lint run; the change itself is a few lines (it was built and reverted in k123).
+
+2026-12-15 04:38 Koordinator-Wahl (nicht Maintainer-Entscheidung): A – der Simulator folgt dem echten Werkzeug, redis-cli -a<pw> zusammengeschrieben wird abgelehnt wie redis-cli 7.0.15. Vorher werden lokal liegende externe Suiten auf die zusammengeschriebene Form geprüft; liegen keine betroffenen vor, nennt die Changes-Zeile das.
+
+2026-12-15 04:41 Geprüft: die lokal liegenden externen Suiten mit redis-cli (außerhalb des Checkouts, an Ort und Stelle durchsucht, nichts kopiert) enthalten keine zusammengeschriebene Form -a<pw>, weder in Shell-Zeilen noch in Argumentlisten. Umsetzung nach k128 (gleiche Datei Sim/Linux/Redis.pm).
+
+2026-12-15 04:52 Fertig zur Pruefung. Built in worktree k128-redis on top of the k128 changes, not committed. Probed in a throwaway redis:7.0.15 container (--network none, removed): -apw and -afoo give "Unrecognized option or bad number of args for: '-apw'" on stderr, exit 1; -a pw, --pass pw and --user default --pass pw answer PONG. Sim/Linux/Redis.pm: the special case for -a<pw> is gone in the option check and in the parser, so the glued form gets the error, exit 1, no gap; POD says so. Red test first: t/sim/redis_reads.t (subtest 'COMMAND, EVAL, redis-cli-Optionen': -as3cret refused, plus --pass and --user/--pass still PONG). No existing assertion changed. Search of t/ and share/: no glued -a (every redis-cli -a in t/ is separated; share/ has no redis-cli). Verified: prove -lr t/sim/ 68 files 2404 tests PASS; prove -l t/lint_mock_runs.t t/share_suites.t PASS. Also seen, not changed: real redis-cli -u redis://:pw@host (empty user) fails with WRONGPASS, the simulator authenticates.
+
+2026-12-15 05:39 Committed as 00a6328. Full suite green on 00a6328: 134 files, 4462 tests, PASS. Locally present external suites load unchanged with the change (lint of all 43 without rejection).
+
+Landed 00a6328
