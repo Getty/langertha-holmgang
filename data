@@ -1,0 +1,28 @@
+---
+claimed_at: 2026-12-15T00:51:50Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T00:51:50Z
+created: 2026-12-09T22:30:32Z
+id: 114
+priority: medium
+started: 2026-12-15T00:19:10Z
+status: done
+tags:
+- llm
+- risk
+- errors
+title: Error classification regexes miss cases; replace with Langertha::Error once
+  core 0.600 ships it
+updated: 2026-12-15T00:51:50Z
+---
+
+From the core k389 research (llm-advisor, provider docs checked 2026-12-09, documentation-derived). In lib/Langertha/Holmgang/Target.pm: RETRY_RE misses 500, 529 (Anthropic overloaded), 408 and 498 (Groq flex capacity), and it retries billing / spend-cap 429s that keep failing (OpenAI insufficient_quota, Anthropic enforced_spend_limit_reached). It cannot see errors that arrive after a 200 inside a stream. CONTEXT_RE misses the Gemini wording (input token count exceeds the maximum number of tokens allowed), the vLLM disguise (max_tokens must be at least 1, got -N) and the SGLang wording (Input length exceeds the maximum allowed length). NO_VISION_RE covers only llama.cpp and vLLM. Plan in core (langertha k389, target 0.600): Langertha::Error carries the full response, the provider code read per wire family, kind and is_retryable as hints; holmgang then reads the object and keeps looking at the full error itself. Until then the regexes could be widened here.
+
+2026-12-15 00:21 Worker started in worktree branch k114-error-classification (from local main e848619). Core tree: Langertha::Error present (core lib VERSION 0.507, not 0.600); installed Langertha is 0.506 without it, so Target duck-types the object and keeps the text path. Plan: classify and retry on the object's status/code/kind/is_retryable plus the full text (message + uncut body); widen CONTEXT_RE (Gemini, vLLM negative max_tokens, SGLang), retry 408/498/500/529, never billing/spend-cap 429s.
+
+2026-12-15 00:27 Red then green in t/target.t and t/target_retry.t against the core tree: classify_error and retryable now take the failure itself (Langertha::Error or text). Signatures are matched on the text plus the object's whole body; kind no_vision/context_exceeded of the object counts like a signature; retry on status 408/429/498/500/502/503/504/529 (object status or 'request failed: N' text) and refused/reset/closed connections; never on a broken GPU, a quota/spend-cap code (insufficient_quota, billing_hard_limit_reached, credit_balance_exhausted, enforced_spend_limit_reached), or an object whose named kind says is_retryable false (x-should-retry: false); transport kind retries only on connection signatures (no engine timeout). New context signatures: Gemini input token count, vLLM max_tokens got -N, SGLang input length exceeds maximum allowed length. Text path tested through a Virtual subclass that stringifies its failures (t/lib/Holmgang/TextErrorEngine.pm).
+
+2026-12-15 00:40 Green: t/target.t, t/target_retry.t, t/runner.t, t/batch.t, t/batch_dead_target.t, t/runner_sandbox.t, t/vision_check.t, t/mock_context_window.t, t/lint_mock_runs.t, t/error.t, t/grader.t, t/cli/{dead_target,errors,run,images}.t against the core tree; t/target*.t, runner, batch_dead_target, vision_check also against installed Langertha 0.506 (object subtests skip there, 3 skips). Changed claims in t/runner.t: a 500 is now asked again, so the 500 case scripts three 500s; the leaky-failure case fails with error(401, ...) instead of a dying rule (the mock's 500 Reaction Failed is now retried). Behaviour change for ADR 0005 amendment 2026-12-01 (retry statuses) proposed to the main agent. cpanfile pin unchanged (0.506): Target duck-types Langertha::Error. Tree commit-ready, not committed.
+
+2026-12-15 00:51 Commit f90ed6d auf main (Pin 0.600: de979f6)
