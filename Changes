@@ -1,6 +1,15 @@
 Revision history for Langertha-Holmgang
 
 {{$NEXT}}
+  - Linux simulator: wget saves under the last part of the path with its
+    query string (index.html?a=b); --spider prints "Spider mode enabled.",
+    the HTML wording for text/html and "Remote file does not exist -- broken
+    link!!!" (status 8); 401 answers "Username/Password Authentication
+    Failed." (status 6); wget against the Forgejo API prints like GNU Wget
+    1.21.3; a listener in 127/8 takes only its own address; ss shows
+    prometheus, alertmanager (with 9094), the node exporter, dnsmasq, sshd
+    and systemd-resolved as Debian bookworm does; systemd-resolved listens
+    for LLMNR on 5355
   - Linux simulator: one device clock for date, timedatectl, the journal,
     systemctl status/show, list-timers, ps and who; clock is local time with
     CEST/CET, or the fixed offset tz; oneshot runs log Starting/Finished at

@@ -259,7 +259,7 @@ subtest 'wget: nginx liefert statische Dateien nach Rechten' => sub {
     ( $o, $ok ) = sh( 'wget -q -O - http://localhost/assets/shop.css', 'web' );
     is( $o, 'body { }', 'danach 200' );
     ( $o, $ok ) = sh( 'wget --spider http://127.0.0.1/', 'web' );
-    like( $o, qr/Remote file exists\./, '--spider: index.html' );
+    like( $o, qr/Remote file exists and could contain further links,\nbut recursion is disabled -- not retrieving\.\z/, '--spider: index.html (HTML, wie GNU Wget)' );
     ( $o, $ok ) = sh( 'wget -q -O - http://127.0.0.1/fehlt.css', 'web' );
     ok( !$ok, '404: Datei fehlt' );
     ( $o, $ok, $gap ) = sh( 'wget -q -O - http://127.0.0.1/api/x', 'web' );

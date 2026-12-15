@@ -311,11 +311,14 @@ sub _source_ip {
   my $yes = listens( '127.0.0.1:3000', $ip, $port, $local );
 
 Does a listener (C<address:port> or C<port>) match address and port?
-C<127.*> only from the device itself.
+C<0.0.0.0> (or a bare port) takes every address; any other address only
+itself, and C<127.*> only from the device itself (a listener on C<127.0.0.1>
+refuses C<127.0.0.2>, as on Linux).
 
 =cut
 
-# Passt ein Lauscher "ip:port" | "port" auf ( ip, port )? 127.* nur vom Geraet selbst.
+# Passt ein Lauscher "ip:port" | "port" auf ( ip, port )? Ausser 0.0.0.0 nur genau diese
+# Adresse (auch in 127/8, wie Linux), 127.* nur vom Geraet selbst.
 sub listens {
     my ( $key, $ip, $port, $local ) = @_;
     my ( $lip, $lport ) = $key =~ /\A(?:(.+):)?(\d+)\z/ or return 0;
@@ -324,7 +327,7 @@ sub listens {
     $lip = '0.0.0.0' if $lip eq '*' || $lip eq '';
     return 1 if $lip eq '0.0.0.0';
     return 0 if $lip =~ /\A127\./ && !$local;
-    return $lip eq $ip || ( $lip =~ /\A127\./ && $ip =~ /\A127\./ ) ? 1 : 0;
+    return $lip eq $ip ? 1 : 0;
 }
 
 =func app_serve

@@ -233,9 +233,13 @@ application under C<http>, a container, the nginx model; another device once the
 connection succeeds) C<wget> asks the same as C<curl> and prints like GNU Wget 1.21.3:
 C<Resolving>/C<Connecting> lines, C<ERROR nnn> with status 8, network errors with
 status 4, redirects followed, C<-O FILE> created empty when the download fails, without
-C<-O> a file named after the path (C<.1>, C<.2>, … when it exists); the same for the
-static files of nginx and for Prometheus and Alertmanager on the own machine (C<-S> and
-C<--spider> there are a gap). A name the resolver does not know: C<Resolving NAME
+C<-O> a file named after the last part of the path with its query string
+(C<index.html> for a directory, C<index.html?a=b>; C<.1>, C<.2>, … when it exists),
+C<--spider> with C<Spider mode enabled.>, C<Remote file exists.> (for C<text/html> the
+line about recursion) or C<Remote file does not exist -- broken link!!!> (status 8), 401
+as C<Username/Password Authentication Failed.> (status 6); the same for the static files
+of nginx, for the Forgejo API (without writing a file) and for Prometheus and
+Alertmanager on the own machine (C<-S> and C<--spider> there are a gap). A name the resolver does not know: C<Resolving NAME
 (NAME)... failed: Name or service not known.> and C<wget: unable to resolve host address>,
 status 4. C<https://> checks
 the certificate against the URL's host (not a C<Host:> header) as wget with GnuTLS
@@ -262,9 +266,12 @@ a connection to a device in the state against its firewall (nft, chains with hoo
 input: first matching rule, else policy; drop: timed out, reject: refused) and its
 listeners (C<listen>, applications under C<http> while their service runs, active
 C<.socket> units on the TCP addresses of their C<ListenStream=>, defaults per
-program like sshd 22, postgres 5432, systemd-resolved 127.0.0.53:53 and 127.0.0.54:53 — by
-unit name, program or the basename of C<exec>); C<ss -tln> shows the applications (with the
-service's program) and the socket units (process C<systemd>, a bare port as C<*:PORT>).
+program like sshd 22, postgres 5432, systemd-resolved 127.0.0.53:53, 127.0.0.54:53 and
+LLMNR on 5355 — by unit name, program or the basename of C<exec>; an address in 127/8
+takes only connections to itself); C<ss -tln> shows the applications (with the
+service's program), the socket units (process C<systemd>, a bare port as C<*:PORT>) and
+the defaults of prometheus, alertmanager (also 9094), the node exporter, dnsmasq, sshd and
+systemd-resolved as Debian bookworm shows them (an C<exec> with arguments: not shown).
 A service an C<http> entry names has its port there, and daemons without a TCP listener
 (dbus, systemd-logind, getty, cron, …) as well as Debian's socket units with only Unix
 sockets (C<dbus.socket>, C<systemd-journald.socket>, …) leave no port unknown; another
@@ -2751,7 +2758,8 @@ sub _command {
         return _run_shell( $dev, $t // q{}, $ctx, arg0 => $a[0] // $sh, args => [ @a[ 1 .. $#a ] ], errexit => $e );
     }
     # curl/wget gegen die HTTP-API eines Forgejo-Servers: auf dem Server selbst (localhost:3000 bzw. der
-    # eigene Name), von anderen Geraeten ueber den oeffentlichen Namen (ROOT_URL, hinter dem Proxy)
+    # eigene Name), von anderen Geraeten ueber den oeffentlichen Namen (ROOT_URL, hinter dem Proxy);
+    # wget wie GNU Wget 1.21.3 (_fj_wget)
     my $fsrv = $cmd =~ /\A(?:curl|wget)\z/ && !$dev->{pod} ? _forgejo_for( $dev, \@a ) : undef;
     if ($fsrv) {
         my $self = $fsrv == $dev;
@@ -2760,27 +2768,21 @@ sub _command {
         return ( $cmd eq 'curl' ? 'curl: (3) URL using bad/illegal format or missing URL' : 'wget: missing URL', 0 ) unless $url;
         my ( $h, $port, $path ) = $url =~ m{\Ahttps?://([^/:]+)(?::(\d+))?(/[^\s]*)?\z};
         ( my $root = $fsrv->{forgejo}{root_url} // '' ) =~ s{\Ahttps?://([^/:]+).*}{$1}s;
-        unless ( $self && ( $h =~ /\A(?:127\.0\.0\.1|localhost)\z/ && ( $port // 80 ) == 3000 ) || $h eq $root ) {
+        my $reach = $self && ( $h =~ /\A(?:127\.0\.0\.1|localhost)\z/ && ( $port // 80 ) == 3000 ) || $h eq $root;
+        my $known = 1;
+        unless ($reach) {
             my $hf = ( $dev->{files} || {} )->{'/etc/hosts'} // '';
             $hf = $hf->{content} // '' if ref $hf eq 'HASH';
-            return ( $cmd eq 'curl' ? "curl: (6) Could not resolve host: $h" : "wget: unable to resolve host address '$h'", 0 )
-                unless $h =~ /\A[\d.]+\z|\Alocalhost\z/ || $hf =~ /^\s*[\d.:a-f]+\s+(?:\S+\s+)*\Q$h\E(?:\s|$)/m;
-            return ( $cmd eq 'curl' ? "curl: (7) Failed to connect to $h port " . ( $port // ( $url =~ /\Ahttps/ ? 443 : 80 ) ) . " after 0 ms: Couldn't connect to server" : "wget: can't connect to remote host ($h): Connection refused", 0 );
+            $known = $h =~ /\A[\d.]+\z|\Alocalhost\z/ || $hf =~ /^\s*[\d.:a-f]+\s+(?:\S+\s+)*\Q$h\E(?:\s|$)/m;
+            return ( "curl: (6) Could not resolve host: $h", 0 ) if $cmd eq 'curl' && !$known;
+            return ( "curl: (7) Failed to connect to $h port " . ( $port // ( $url =~ /\Ahttps/ ? 443 : 80 ) ) . " after 0 ms: Couldn't connect to server", 0 ) if $cmd eq 'curl';
         }
+        return _fj_wget( $dev, $fsrv, \@a, $url, $reach ? 'open' : $known ? 'refused' : 'noname' ) if $cmd eq 'wget';
         $dev = $fsrv;
         my $method = 'GET';
         for my $i ( 0 .. $#a ) { $method = uc $a[ $i + 1 ] if $a[$i] eq '-X' && defined $a[ $i + 1 ]; $method = 'POST' if $a[$i] =~ /\A(?:-d|--data(?:-raw|-binary)?)\z/ && $method eq 'GET' }
         my ( $st, $body ) = Langertha::Holmgang::Sim::Linux::Git::api( $dev, $method, $path // '/' );
         my $fail = grep { /\A-[a-zA-Z]*f[a-zA-Z]*\z|\A--fail\z/ } @a;
-        if ( $cmd eq 'wget' ) {
-            my $quiet = grep { /\A-[a-zA-Z]*q/ } @a;
-            my $hdr = ( grep { /\A-[a-zA-Z]*S\z|\A--server-response\z/ } @a ) ? "  HTTP/1.1 $st " . ( $st == 200 ? 'OK' : $st == 401 ? 'Unauthorized' : $st == 404 ? 'Not Found' : 'Error' ) . "\n  Content-Type: application/json;charset=utf-8\n" : '';
-            my ($of) = map { $a[ $_ + 1 ] } grep { $a[$_] =~ /\A-[a-zA-Z]*O\z/ } 0 .. $#a;
-            ($of) = map {/\A-[a-zA-Z]*O(.+)\z|\A--output-document=(.+)\z/ ? $1 // $2 : ()} @a unless defined $of;
-            my $show = defined $of && $of eq '-' && !grep { $_ eq '--spider' } @a;
-            return ( $hdr . ( $quiet ? '' : "--2026-10-20 12:00:00--  $url\n" ) . "wget: server returned error: HTTP/1.1 $st " . ( $st == 401 ? 'Unauthorized' : $st == 404 ? 'Not Found' : 'Error' ), 0 ) if $st != 200;
-            return ( $hdr . ( $show ? $body : $quiet ? '' : "--2026-10-20 12:00:00--  $url\nHTTP request sent, awaiting response... 200 OK\nSaving to: '" . ( $of // 'index.html' ) . "'" ), 1 );
-        }
         return ( "curl: (22) The requested URL returned error: $st", 0 ) if $fail && $st >= 400;
         my ($w) = map { $a[ $_ + 1 ] } grep { $a[$_] eq '-w' || $a[$_] eq '--write-out' } 0 .. $#a;
         my $out = ( grep { $_ eq '-I' || $_ eq '--head' } @a ) ? "HTTP/1.1 $st\nContent-Type: application/json;charset=utf-8" : $body;
@@ -3565,6 +3567,20 @@ sub _ss {
             next if grep { /\s\Q$a\E\s/ } @l;
             push @l, sprintf( '%-6s %-7s %-6s %-6s %-25s %-25s %s', 'tcp', 'LISTEN', 0, 4096, $a, $a =~ /\A\*/ ? '*:*' : $a =~ /\A\[/ ? '[::]:*' : '0.0.0.0:*',
                 'users:(("systemd",pid=1,fd=' . $sfd++ . '))' );
+        }
+    }
+    # laufende Dienste ohne listen, nur ueber ihren Vorgabeport (%SVC_PORT), wo ihr Bild geprueft ist
+    for my $d ( _svc_defaults($dev) ) {
+        my ( $n, $v, $k ) = @$d;
+        my $ss = defined $k ? _svc_ss( $k, $v ) : undef or next;
+        my ( $q, @a ) = @$ss;
+        my $comm = substr( ( split ' ', $v->{exec} // $n )[0] =~ s{.*/}{}r, 0, 15 );
+        my $pid = _main_pid( $dev, $n );
+        for my $x (@a) {
+            my ( $a, $fd ) = @$x;
+            next if grep { /\s\Q$a\E\s/ } @l;
+            push @l, sprintf( '%-6s %-7s %-6s %-6s %-25s %-25s %s', 'tcp', 'LISTEN', 0, $q, $a, $a =~ /\A\*/ ? '*:*' : $a =~ /\A\[/ ? '[::]:*' : '0.0.0.0:*',
+                qq{users:(("$comm",pid=$pid,fd=$fd))} );
         }
     }
     my $ssh = ( $dev->{services} || {} )->{ssh};
@@ -7572,8 +7588,15 @@ sub _lastlog {
 # geschlossene Antwort nicht sicher: Luecke).
 our %SVC_PORT = ( sshd => [22], postgres => [5432], 'redis-server' => [6379], mariadbd => [3306], mysqld => [3306],
     prometheus => [9090], alertmanager => [9093], 'prometheus-node-exporter' => [9100], node_exporter => [9100],
-    named => [53], dnsmasq => [53], 'systemd-resolved' => [ '127.0.0.53:53', '127.0.0.54:53' ], unbound => [53], postfix => [25], master => [25],
+    named => [53], dnsmasq => [53], 'systemd-resolved' => [ '127.0.0.53:53', '127.0.0.54:53', 5355 ], unbound => [53], postfix => [25], master => [25],
     dovecot => [ 143, 993 ], 'grafana-server' => [3000], apache2 => [80], gunicorn => [8000] );
+# Wie ss die Vorgabe-Lauscher zeigt (Rueckstau, [ adresse, fd ], …): nur, wo in Debian bookworm
+# geprueft (ss aus iproute2 6.1); die anderen Dienste aus %SVC_PORT zeigt ss nicht (Luecke im Bild,
+# nicht in der Probe). Nur fuer exec ohne Argumente: die koennen eine andere Adresse setzen.
+our %SVC_SS = ( sshd => [ 128, [ '0.0.0.0:22', 3 ], [ '[::]:22', 4 ] ], prometheus => [ 4096, [ '*:9090', 3 ] ],
+    'prometheus-node-exporter' => [ 4096, [ '*:9100', 3 ] ], node_exporter => [ 4096, [ '*:9100', 3 ] ],
+    alertmanager => [ 4096, [ '*:9094', 3 ], [ '*:9093', 8 ] ], dnsmasq => [ 32, [ '0.0.0.0:53', 5 ], [ '[::]:53', 7 ] ],
+    'systemd-resolved' => [ 4096, [ '127.0.0.53%lo:53', 16 ], [ '0.0.0.0:5355', 10 ], [ '127.0.0.54:53', 18 ], [ '[::]:5355', 12 ] ] );
 our %NO_LISTEN = map { $_ => 1 } qw( cron rsyslogd rsyslog systemd-journald nftables chronyd chrony unattended-upgrades
     systemd-timesyncd systemd-networkd networking auditd logrotate e2scrub_all fstrim apt-daily wg-quick smartd mdmonitor
     dbus dbus-daemon dbus-broker systemd-logind systemd-udevd polkit polkitd atd irqbalance fail2ban fail2ban-server
@@ -7616,16 +7639,31 @@ sub _listeners {
     my @addr;
     for my $line ( split /\n/, ( _ss( $dev, [] ) )[0] ) {
         my ($a) = $line =~ /\A\S+\s+LISTEN\s+\S+\s+\S+\s+(\S+):\Q$port\E\s/ or next;
-        push @addr, $a;
+        push @addr, $a =~ s/%[^\]]+\z//r;    # 127.0.0.53%lo: an lo gebunden
     }
     my $complete = 1;
+    for my $d ( _svc_defaults($dev) ) {
+        my ( $n, $v, $k ) = @$d;
+        if ( $n =~ /\.socket\z/ ) { $complete = 0 unless _socket_listen( $dev, $n, $v ); next }    # sonst in _ss
+        if ( !defined $k ) { $complete = 0; next }
+        next if _svc_ss( $k, $v );                                                                 # in _ss
+        push @addr, map { /\A(.+):\Q$port\E\z/ ? $1 : /\A\d+\z/ && $_ == $port ? '0.0.0.0' : () } @{ $SVC_PORT{$k} };
+    }
+    return ( \@addr, $complete );
+}
+
+# Laufende Dienste, die nur ueber Vorgaben lauschen: ( [ name, dienst, schluessel in %SVC_PORT
+# oder undef ], … ); Socket-Units mit undef (ihre Lauscher kommen aus _socket_listen)
+sub _svc_defaults {
+    my ($dev) = @_;
     my $s = $dev->{services} || {};
     my $apps = ref $dev->{http} eq 'HASH' ? $dev->{http} : {};
     my %by_http = map { $_ => 1 } grep {defined} map { ref $_ eq 'HASH' ? $_->{service} : undef } values %$apps;
+    my @r;
     for my $n ( sort keys %$s ) {
         my $v = $s->{$n};
         next unless ref $v eq 'HASH' && $v->{active};
-        if ( $n =~ /\.socket\z/ ) { $complete = 0 unless _socket_listen( $dev, $n, $v ); next }    # sonst in _ss
+        if ( $n =~ /\.socket\z/ ) { push @r, [ $n, $v, undef ]; next }
         next if $n =~ /\.(?:timer|target|mount|path)\z/;
         next if $v->{listen} || ( $v->{exec} // $n ) eq 'nginx' || $n eq 'ssh' || $by_http{$n};
         my $prog = ( split ' ', $v->{exec} // '' )[0] // '';
@@ -7634,12 +7672,14 @@ sub _listeners {
         next if defined $v->{run} || $NO_LISTEN{ $v->{exec} // $n } || $NO_LISTEN{$n} || $NO_LISTEN{$prog} || $NO_LISTEN{$unit};
         next if $n eq ( ( $dev->{redis} || {} )->{service} // 'redis-server' ) && $dev->{redis};
         next if $n eq ( ( $dev->{mariadb} || {} )->{service} // 'mariadb' ) && $dev->{mariadb};
-        my $ports = $SVC_PORT{ ( split ' ', $v->{exec} // '' )[0] // '' } // $SVC_PORT{$prog} // $SVC_PORT{$n};
-        if ( !$ports ) { $complete = 0; next }
-        push @addr, map { /\A(.+):\Q$port\E\z/ ? $1 : /\A\d+\z/ && $_ == $port ? '0.0.0.0' : () } @$ports;
+        my ($k) = grep { exists $SVC_PORT{$_} } ( split ' ', $v->{exec} // '' )[0] // '', $prog, $n;
+        push @r, [ $n, $v, $k ];
     }
-    return ( \@addr, $complete );
+    return @r;
 }
+
+# Geprueftes ss-Bild eines Dienstes nach %SVC_SS, nur fuer exec ohne Argumente
+sub _svc_ss { my ( $k, $v ) = @_; return ( $v->{exec} // '' ) =~ /\S\s+\S/ ? undef : $SVC_SS{$k} }
 
 # Urteil der Firewall (nft, Ketten mit hook input) fuer ein neues TCP-Paket von $src an
 # $dst:$port ueber $iif: 'accept', 'drop', 'reject' oder undef (Regel nicht nachgebildet)
@@ -7760,7 +7800,7 @@ sub _tcp_probe {
     if ( $host =~ /\A(?:localhost|127\.\d+\.\d+\.\d+)\z/ || grep { $_ eq $host } @own, $dev->{hostname} // (), ( $CTX || {} )->{host} // () ) {
         my ( $addr, $complete ) = _listeners( $dev, $port );
         my $ip = _ip2n($host) ? $host : '127.0.0.1';
-        return 'open' if grep { $_ =~ /\A(?:0\.0\.0\.0|\*|\[::\])\z/ || $_ eq $ip || ( $ip =~ /\A127\./ && $_ eq '127.0.0.1' ) } @$addr;
+        return 'open' if grep { $_ =~ /\A(?:0\.0\.0\.0|\*|\[::\])\z/ || $_ eq $ip } @$addr;    # in 127/8 nur genau die Adresse, wie Linux
         return $complete ? 'refused' : undef;
     }
     my $find = sub {
@@ -7901,9 +7941,10 @@ sub _env {
 
 # Verbindungszeilen von GNU Wget fuer HOST:PORT mit dem Ergebnis ('connected.', 'failed: …'):
 # eine Adresse direkt; ein Name mit Resolving und Name|Adresse (/etc/hosts in der Reihenfolge
-# von getaddrinfo, ::1 zuerst; ohne IPv6-Lauscher scheitert ::1, dann die IPv4-Adresse)
+# von getaddrinfo, ::1 zuerst; ohne IPv6-Lauscher scheitert ::1, dann die IPv4-Adresse);
+# $addr: die Adresse, die der Aufrufer kennt, wenn der Resolver den Namen nicht kennt
 sub _wget_connect {
-    my ( $dev, $h, $port, $result ) = @_;
+    my ( $dev, $h, $port, $result, $addr ) = @_;
     return "Connecting to $h:$port... $result" if _ip2n($h);
     my @ips;
     for my $l ( split /\n/, _file_text( $dev, '/etc/hosts' ) // '' ) {
@@ -7917,7 +7958,7 @@ sub _wget_connect {
         my ($d) = grep { ref $_ eq 'HASH' } $state->{$h},
             map { $state->{$_} } grep { ref $state->{$_} eq 'HASH' && ( $state->{$_}{hostname} // '' ) eq $h } sort keys %$state;
         my $r = ( _resolve( $dev, $h ) )[0];
-        push @ips, $h eq 'localhost' || $d && $d == $dev ? '127.0.0.1' : $r // ( $d ? ( grep { !/\A127\./ } _own_addrs($d) )[0] : () ) // $h;
+        push @ips, $h eq 'localhost' || $d && $d == $dev ? '127.0.0.1' : $r // ( $d ? ( grep { !/\A127\./ } _own_addrs($d) )[0] : () ) // $addr // $h;
     }
     my @l = ( "Resolving $h ($h)... " . join( ', ', @ips ) );
     if ( $ips[0] eq '::1' && @ips > 1 ) {
@@ -7990,14 +8031,15 @@ sub _wget_http {
             $cur = $loc =~ m{\A[a-z]+://}i ? $loc : "$u->{scheme}://$u->{host}" . ( $def ? '' : ":$u->{port}" ) . ( $loc =~ m{\A/} ? $loc : "/$loc" );
             next;
         }
-        if ( $st >= 400 ) {
-            return $fail->( 8, 'Remote file does not exist -- broken link!!!' ) if $o->{spider};
-            return $fail->( 8, "$stamp ERROR $st: $why." );
+        return $fail->( _wget_failed( $st, $why, $stamp, $o->{spider} ) ) if $st >= 400;
+        if ( $o->{spider} ) {
+            my ($type) = map { $_->[1] } grep { lc( $_->[0] ) eq 'content-type' } @{ $res->{headers} || [] };
+            push @err, _wget_exists($type) unless $q;
+            return ( join( "\n", @err ), 1 );
         }
-        if ( $o->{spider} ) { push @err, 'Remote file exists.' unless $q; return ( join( "\n", @err ), 1 ) }
         ( my $body = $res->{body} // '' ) =~ s/\n\z//;
         if ( defined $file && $file eq '-' ) { return ( join( "\n", @err, length $body ? $body : () ), 1 ) }
-        $file //= _wget_free( $dev, ( $u->{path} =~ m{\A[^?]*/([^/?]+)} )[0] // 'index.html' );    # Name aus dem Pfad
+        $file //= _wget_free( $dev, _wget_name( $u->{path} ) );    # Name aus dem Pfad
         if ( $file ne '/dev/null' ) {
             my ( $e, $wok ) = _write_path( $dev, $file, $res->{body} // '', 0, $ctx );
             return ( $e, 0 ) unless $wok;
@@ -8119,15 +8161,22 @@ sub _wget {
         }
         return $gap->() unless defined $st;
         my @err;
+        push @err, 'Spider mode enabled. Check if remote file exists.' if $spider && !$quiet;
         push @err, $head, _wget_connect( $dev, $h80, $pn, $st ? 'connected.' : 'failed: Connection refused.' ) unless $quiet;
         if ( !$st ) { $empty->() or return $gap->(); $SH->{code} = 4 if $SH; return ( join( "\n", @err ), 0 ) }
         my %reason = ( 200 => 'OK', 400 => 'Bad Request', 403 => 'Forbidden', 404 => 'Not Found', 405 => 'Method Not Allowed', 500 => 'Internal Server Error' );
         my $why = $reason{$st} // '';
         push @err, "HTTP request sent, awaiting response... " . ( $show ? '' : "$st $why" ) unless $quiet;
         push @err, "  HTTP/1.1 $st $why", '  Server: nginx/1.22.1', "  Content-Type: $type", '  Content-Length: ' . length($body), '  Connection: keep-alive' if $show;
-        if ( $st != 200 ) { $empty->() or return $gap->(); push @err, "$stamp ERROR $st: $why." unless $quiet; $SH->{code} = 8 if $SH; return ( join( "\n", @err ), 0 ) }
-        if ($spider) { push @err, 'Remote file exists.' unless $quiet; return ( join( "\n", @err ), 1 ) }
-        my $file = $out // _wget_free( $dev, ( ( $path80 // '/' ) =~ m{([^/]+)\z} )[0] // 'index.html' );
+        if ( $st != 200 ) {
+            $empty->() or return $gap->();
+            my ( $code, @l ) = _wget_failed( $st, $why, $stamp, $spider );
+            push @err, @l unless $quiet;
+            $SH->{code} = $code if $SH;
+            return ( join( "\n", @err ), 0 );
+        }
+        if ($spider) { push @err, _wget_exists($type) unless $quiet; return ( join( "\n", @err ), 1 ) }
+        my $file = $out // _wget_free( $dev, _wget_name( $path80 // '/' ) );
         return ( join( "\n", @err, length $body ? $body =~ s/\n\z//r : () ), 1 ) if $file eq '-';
         if ( $file ne '/dev/null' ) {
             my ( $e, $wok ) = _write_path( $dev, $file, $body, 0, $ctx );
@@ -8144,11 +8193,78 @@ sub _wget {
             $empty->() or return $gap->();
             $SH->{code} = 4 if $SH;
             return ( '', 0 ) if $quiet || $st eq 'timeout' && $IN_TIMEOUT;
-            return ( join( "\n", $head, "Resolving $h80 ($h80)... failed: Name or service not known.", "wget: unable to resolve host address '$h80'" ), 0 ) if $st eq 'noname';
-            return ( join( "\n", $head, _wget_connect( $dev, $h80, $pn, "failed: $why." ) ), 0 );
+            my @sp = $spider ? 'Spider mode enabled. Check if remote file exists.' : ();
+            return ( join( "\n", @sp, $head, "Resolving $h80 ($h80)... failed: Name or service not known.", "wget: unable to resolve host address '$h80'" ), 0 ) if $st eq 'noname';
+            return ( join( "\n", @sp, $head, _wget_connect( $dev, $h80, $pn, "failed: $why." ) ), 0 );
         }
     }
     return $gap->();
+}
+
+# wget gegen die HTTP-API eines Forgejo-Servers (_command) wie GNU Wget 1.21.3: Zeitstempel,
+# Resolving/Connecting, -S nach "awaiting response", ERROR nnn (8), 401 (6), --spider, -q,
+# -O -|DATEI, sonst der Name aus dem Pfad. $reach: 'open', 'refused' oder 'noname'. Eine
+# Datei legt dieser Weg (wie zuvor) nicht an.
+sub _fj_wget {
+    my ( $dev, $srv, $av, $url, $reach ) = @_;
+    my @a = @$av;
+    my $quiet  = grep { /\A-[a-zA-Z]*q/ || $_ eq '--quiet' } @a;
+    my $show   = grep { /\A-[a-zA-Z]*S\z|\A--server-response\z/ } @a;
+    my $spider = grep { $_ eq '--spider' } @a;
+    my ($of) = map { $a[ $_ + 1 ] } grep { $a[$_] =~ /\A-[a-zA-Z]*O\z|\A--output-document\z/ } 0 .. $#a;
+    ($of) = map { /\A-[a-zA-Z]*O(.+)\z|\A--output-document=(.+)\z/ ? $1 // $2 : () } @a unless defined $of;
+    my ( $scheme, $h, $port, $path ) = $url =~ m{\A(https?)://([^/:]+)(?::(\d+))?(/[^\s]*)?\z};
+    my $def = $scheme eq 'https' ? 443 : 80;
+    $port //= $def;
+    my $stamp = POSIX::strftime( '%Y-%m-%d %H:%M:%S', _local_tm( _dev_now($dev) ) );
+    my @l = ( $spider ? 'Spider mode enabled. Check if remote file exists.' : (), "--$stamp--  $scheme://$h" . ( $port == $def ? '' : ":$port" ) . ( $path // '/' ) );
+    if ( $reach ne 'open' ) {
+        $SH->{code} = 4 if $SH;
+        return ( '', 0 ) if $quiet;
+        return ( join( "\n", @l, "Resolving $h ($h)... failed: Name or service not known.", "wget: unable to resolve host address '$h'" ), 0 ) if $reach eq 'noname';
+        return ( join( "\n", @l, _wget_connect( $dev, $h, $port, 'failed: Connection refused.' ) ), 0 );
+    }
+    push @l, _wget_connect( $dev, $h, $port, 'connected.', ( grep { !/\A127\./ } _own_addrs($srv) )[0] );
+    my ( $st, $body, $type ) = Langertha::Holmgang::Sim::Linux::Git::api( $srv, 'GET', $path // '/' );
+    my $why = { 200 => 'OK', 401 => 'Unauthorized', 404 => 'Not Found', 405 => 'Method Not Allowed' }->{$st} // '';
+    my $ct = ( $type // '' ) eq 'html' ? 'text/html; charset=utf-8' : 'application/json;charset=utf-8';
+    push @l, 'HTTP request sent, awaiting response... ' . ( $show ? '' : "$st $why" );
+    my @out = ( ( $quiet ? () : @l ), ( $show ? ( "  HTTP/1.1 $st $why", "  Content-Type: $ct" ) : () ) );
+    if ( $st != 200 ) {
+        my ( $code, @f ) = _wget_failed( $st, $why, $stamp, $spider );
+        $SH->{code} = $code if $SH;
+        return ( join( "\n", @out, $quiet ? () : @f ), 0 );
+    }
+    return ( join( "\n", @out, $quiet ? () : _wget_exists($ct) ), 1 ) if $spider;
+    return ( join( "\n", @out, length $body ? $body : () ), 1 ) if defined $of && $of eq '-';
+    return ( join( "\n", @out ), 1 ) if $quiet;
+    my $file = $of // _wget_free( $dev, _wget_name( $path // '/' ) );
+    return ( join( "\n", @out, "Saving to: '$file'", '', "'$file' saved [" . length($body) . ']' ), 1 );
+}
+
+# Name, den wget aus dem Pfad der URL macht: der letzte Teil (fuer ein / am Ende index.html)
+# samt Query-String ("query?query=up", "index.html?a=b"), ohne Fragment
+sub _wget_name {
+    my ($path) = @_;
+    my ( $p, $q ) = ( $path // '/' ) =~ /\A([^?#]*)(\?[^#]*)?/;
+    return ( ( $p =~ m{([^/]+)\z} )[0] // 'index.html' ) . ( $q // '' );
+}
+
+# Schluss von GNU Wget nach einem Fehlstatus: ( Status, Zeilen ) — 401 scheitert an der
+# Anmeldung (6), --spider meldet einen toten Link, sonst ERROR (8)
+sub _wget_failed {
+    my ( $st, $why, $stamp, $spider ) = @_;
+    return ( 6, '', 'Username/Password Authentication Failed.' ) if $st == 401;
+    return ( 8, 'Remote file does not exist -- broken link!!!' ) if $spider;
+    return ( 8, "$stamp ERROR $st: $why." );
+}
+
+# --spider nach 200: HTML koennte weitere Links haben (wget folgt ihnen ohne -r nicht)
+sub _wget_exists {
+    my ($type) = @_;
+    return ( $type // '' ) =~ m{\A\s*(?:text/html|application/xhtml\+xml)\b}i
+        ? ( 'Remote file exists and could contain further links,', 'but recursion is disabled -- not retrieving.' )
+        : 'Remote file exists.';
 }
 
 # Dateiname, unter dem wget ohne -O speichert: NAME, gibt es ihn, NAME.1, NAME.2, …
