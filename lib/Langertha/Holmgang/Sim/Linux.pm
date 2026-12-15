@@ -7942,7 +7942,9 @@ sub _diff_unified {
         my @l = map { ( $_->[0] eq '=' ? ' ' : $_->[0] ) . $_->[1] } @$ops[ $s .. $e ];
         my $na = grep { !/\A\+/ } @l;
         my $nb = grep { !/\A-/ } @l;
-        push @out, sprintf( '@@ -%d,%d +%d,%d @@', $na ? $ia : $ia - 1, $na, $nb ? $ib : $ib - 1, $nb ), @l;
+        # Bereich wie GNU diff: Laenge 1 ohne ",1", Laenge 0 als ",0" mit der Zeile davor
+        my $r = sub { my ( $s, $n ) = @_; $n == 1 ? $s : $n ? "$s,$n" : ( $s - 1 ) . ',0' };
+        push @out, '@@ -' . $r->( $ia, $na ) . ' +' . $r->( $ib, $nb ) . ' @@', @l;
     }
     return @out;
 }

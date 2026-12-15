@@ -293,6 +293,16 @@ subtest 'Journal nach Start/Neustart, find -type d' => sub {
     ok( $ok, 'diff: gleich ist Erfolg' );
     is( sh('diff -u /etc/a.conf /etc/b.conf'),
         "--- /etc/a.conf\n+++ /etc/b.conf\n\@\@ -1,4 +1,5 \@\@\n eins\n-zwei\n+ZWEI\n drei\n vier\n+fuenf", 'diff -u' );
+    # Bereichskoepfe wie GNU diff: Laenge 1 ohne ",1", Laenge 0 als ",0" mit der Zeile davor
+    $state->{srv}{files}{'/etc/one'}   = "x\n";
+    $state->{srv}{files}{'/etc/other'} = "y\n";
+    $state->{srv}{files}{'/etc/empty'} = '';
+    $state->{srv}{files}{'/etc/nine'}  = join( '', map {"$_\n"} 1 .. 9 );
+    $state->{srv}{files}{'/etc/ten'}   = join( '', map {"$_\n"} 1 .. 10 );
+    is( sh('diff -u /etc/one /etc/other'), "--- /etc/one\n+++ /etc/other\n\@\@ -1 +1 \@\@\n-x\n+y", 'diff -u: eine Zeile je Seite ohne ,1' );
+    is( sh('diff -u /etc/empty /etc/one'), "--- /etc/empty\n+++ /etc/one\n\@\@ -0,0 +1 \@\@\n+x", 'diff -u: leere Seite -0,0' );
+    is( sh('diff -u /etc/one /etc/empty'), "--- /etc/one\n+++ /etc/empty\n\@\@ -1 +0,0 \@\@\n-x", 'diff -u: leer danach +0,0' );
+    is( sh('diff -u /etc/nine /etc/ten'), "--- /etc/nine\n+++ /etc/ten\n\@\@ -7,3 +7,4 \@\@\n 7\n 8\n 9\n+10", 'diff -u: Bereich am Ende' );
     is( ( sh('diff /etc/a.conf /etc/nix') )[0], 'diff: /etc/nix: No such file or directory', 'diff ohne Datei' );
     is( ( sh('cmp /etc/a.conf /etc/b.conf') )[0], '/etc/a.conf /etc/b.conf differ: byte 6, line 2', 'cmp' );
     is( sh('for f in /etc/a.conf /etc/b.conf; do head -n 1 $f; echo "-- ${f}"; done; echo fertig'), "eins\n-- /etc/a.conf\neins\n-- /etc/b.conf\nfertig", 'for-Schleife' );

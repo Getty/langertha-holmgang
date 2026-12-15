@@ -133,6 +133,8 @@ Revision history for Langertha-Holmgang
   - t/acceptance_dsl.t: an original that is the DSL suite's own export (same
     digest) passes; the original must be format 2, and the digests agree
     exactly when its files are the export's bytes
+  - diff -u and kubectl diff: hunk ranges like GNU diff (no ",1", an empty
+    side as N,0)
 
 0.002     2026-11-19 18:21:03Z
   - cpanfile declares the core modules the code loads but did not list:
