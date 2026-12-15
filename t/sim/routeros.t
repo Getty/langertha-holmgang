@@ -226,7 +226,7 @@ subtest 'Fehler wie RouterOS, Zustand unveraendert' => sub {
     run_fail( $d, '/ip firewall filter set action=drop', qr/\Amissing value\(s\) of argument\(s\) numbers\z/ );
     run_fail( $d, '/ip firewall filter add chain=forward comment="offen', qr/\Asyntax error/ );
     run_fail( $d, '/ip print', qr/\Abad command name print/ );
-    run_fail( $d, ':put [find]', qr/\Abad command name :put/ );
+    run_fail( $d, ':frobnicate [find]', qr/\Abad command name :frobnicate/ );
     run_fail( $d, '/interface add name=x', qr/\Abad command name add/ );
     run_fail( $d, '/interface set ether1 type=vlan', qr/\Aexpected end of command/ );
     is_deeply $d, $orig, 'kein Fehler hat den Zustand beruehrt';

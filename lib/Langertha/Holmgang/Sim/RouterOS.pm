@@ -138,12 +138,26 @@ lowest C<distance>); otherwise C<no route to host>, for C<blackhole>
 C<timeout>. Names are resolved only through C</ip dns static>. The case's
 observations (C<observe>) take precedence and never reach the simulator.
 
+=item Scripting
+
+C<:put> prints one value: text in quotes (C<:put "x">), a whole number
+(C<:put 42>), C<[:len [… find …]]> (the number of hits) or
+C<[… print count-only …]> (the count, with C<where>). Paths in the
+brackets are relative to the session's menu, as on the console. Everything
+else of the scripting language is a gap with an empty answer: the other
+C<:> commands (C<:local>, C<:global>, C<:set>, C<:foreach>, C<:if>, C<:pick>
+…, also inside C<[ ]> as a number), variables (C<$x>, also inside text),
+C<:put> of a list (it would show internal IDs), of an empty text or without a
+value, C<get> inside C<[ ]>, and every line that opens a C<{ }> block
+together with the lines up to its closing brace. An unknown C<:name> answers
+C<bad command name :name>.
+
 =back
 
 =head2 Limits
 
-No scripting language (C<:put>, C<:foreach>, variables), no C<edit>, no
-C<get>, no internal IDs (C<*1>), no dynamic routes from connected networks in
+No scripting beyond the above (no variables, no loops), no C<edit>, no
+C<get> outside C<:put [ ]>, no internal IDs (C<*1>), no dynamic routes from connected networks in
 C</ip route print>, no table view, no wrapping of long lines, no logs, no
 C</tool sniffer>.
 
@@ -293,6 +307,13 @@ my %CMD = (
     quit            => sub { return { stop => 1 } },
 );
 
+# Befehle der Skriptsprache (:name); ausgewertet werden nur :put und :len, der Rest ist eine Luecke
+my %SCRIPT = map { $_ => 1 } qw(
+    beep convert delay deserialize do environment error execute find for foreach global grep if jobname len
+    local log nothing onerror parse pick put resolve retry return rndnum rndstr serialize set terminal time
+    timestamp toarray tobool tocrlf toid toip toip6 tolf tonsec tonum tostr totime typeof while
+);
+
 my $VERSION_ROS = '7.16.2';
 
 =method run
@@ -327,16 +348,29 @@ sub run {
     return ( "ssh: connect to host $host port 22: Connection timed out", 0 ) if _yes( $dev->{shutdown} );
     my $s = { dev => $dev, ctx => $ctx, path => '' };
     my @out;
-    my $L = 0;
+    my $L     = 0;
+    my $block = 0;    # offene { eines Skriptblocks, der als Luecke gilt
     for my $line ( split /\r?\n/, $command // '' ) {
         $L++;
+        if ($block) { $block += ( _braces($line) )[1]; $block = 0 if $block < 0; next }
         next if $line =~ /\A\s*(?:#.*)?\z/;
-        if ( $line =~ $GAP_RE ) { push @gaps, $line =~ s/\A\s+|\s+\z//gr; next }
+        my $text = $line =~ s/\A\s+|\s+\z//gr;
+        if ( $line =~ $GAP_RE ) { push @gaps, $text; next }
+        my ( $open, $depth ) = _braces($line);
+        if ( $open && $line =~ /\A\s*\{|(?:\A|[\s;\[])\:[a-z]/ ) {
+            push @gaps, $text;
+            $block = $depth > 0 ? $depth : 0;
+            next;
+        }
         my @stmts = eval { _statements( $line, $L ) };
         if ( my $e = $@ ) { push @out, _msg($e); return ( join( "\n", @out ), 0, _gaps(@gaps) ) }
         for my $st (@stmts) {
             my $r = eval { _statement( $s, $st, $L ) };
-            if ( my $e = $@ ) { push @out, _msg($e); return ( join( "\n", @out ), 0, _gaps(@gaps) ) }
+            if ( my $e = $@ ) {
+                if ( ref $e eq 'HASH' && $e->{gap} ) { push @gaps, $text unless @gaps && $gaps[-1] eq $text; next }
+                push @out, _msg($e);
+                return ( join( "\n", @out ), 0, _gaps(@gaps) );
+            }
             $r = { out => $r } unless ref $r;
             push @out, $r->{out} if defined $r->{out} && length $r->{out};
             return ( join( "\n", @out ), 1, _gaps(@gaps) ) if $r->{stop};
@@ -381,6 +415,7 @@ sub _gaps { return @_ ? join( '; ', @_ ) : undef }
 
 sub _err   { die { msg => $_[0] } }
 sub _errat { my ( $msg, $L, $col ) = @_; die { msg => "$msg (line $L column $col)" } }
+sub _gap   { die { gap => 1 } }    # echter Befehl ohne Nachbildung: neutrale Antwort, Luecke
 
 sub _msg {
     my ($e) = @_;
@@ -552,6 +587,7 @@ sub _statement {
     my ( $path, @t ) = _navigate( $s, $s->{path}, $toks );
     unless (@t) { $s->{path} = $path; return '' }
     my $ct = shift @t;
+    return _script( $s, $path, $ct, \@t, $L ) if !$ct->{quoted} && $ct->{text} =~ /\A:/;
     my ( $what, $cmd ) = defined $ct->{br} || $ct->{quoted} ? () : _resolve_word( $s, $path, $ct->{text} );
     unless ( $what && $what eq 'cmd' ) {
         my $name = $ct->{text};
@@ -703,6 +739,7 @@ sub _bracket {
     my ( $s, $path, $v, $L ) = @_;
     my @t = _tokenize( $v->{br}, $L, ( $v->{brcol} // 1 ) - 1 );
     _errat( 'syntax error', $L, $_->{col} ) for grep { $_->{semi} } @t;
+    _gap() if @t && _is_script( $t[0] );
     ( $path, @t ) = _navigate( $s, $path, \@t );
     my $ct = shift @t or _errat( 'expected command name', $L, $v->{brcol} // 1 );
     my ( $what, $cmd ) = defined $ct->{br} || $ct->{quoted} ? () : _resolve_word( $s, $path, $ct->{text} );
@@ -761,6 +798,65 @@ sub _cond {
         for my $and (@or) { return 1 unless grep { !$_->($it) } @$and }
         return 0;
     };
+}
+
+# --- Skriptsprache ------------------------------------------------------------
+
+# :name der Skriptsprache, den es gibt (ein unbekanntes :name bleibt bad command name)
+sub _is_script {
+    my ($t) = @_;
+    return !$t->{quoted} && $t->{text} =~ /\A:(.+)\z/s && $SCRIPT{$1};
+}
+
+# { } ausserhalb von "...": ( Zahl der {, offen minus geschlossen )
+sub _braces {
+    my ($line) = @_;
+    ( my $x = $line ) =~ s/"(?:\\.|[^"\\])*"?//g;
+    my $o = () = $x =~ /\{/g;
+    my $c = () = $x =~ /\}/g;
+    return ( $o, $o - $c );
+}
+
+# :put WERT gibt aus; jeder andere Befehl der Skriptsprache ist eine Luecke
+sub _script {
+    my ( $s, $path, $ct, $toks, $L ) = @_;
+    _errat( "bad command name $ct->{text}", $L, $ct->{col} ) unless _is_script($ct);
+    _gap() unless $ct->{text} eq ':put' && !defined $ct->{br} && @$toks == 1;
+    my $v = _value( $s, $path, $toks->[0], $L );
+    _gap() unless defined $v->{num} || ( defined $v->{str} && length $v->{str} );
+    return $v->{num} // $v->{str};
+}
+
+# Wert fuer :put/:len: { str }, { num } oder { list } (Eintraege aus find); alles andere ist eine Luecke
+sub _value {
+    my ( $s, $path, $v, $L ) = @_;
+    unless ( defined $v->{br} ) {
+        return { str => $v->{text} } if $v->{quoted} && $v->{text} !~ /\$/;
+        return { num => $v->{text} } if !$v->{quoted} && $v->{text} =~ /\A(?:0|[1-9][0-9]*)\z/;
+        _gap();
+    }
+    _gap() if length $v->{text} || $v->{quoted};
+    my @t = _tokenize( $v->{br}, $L, ( $v->{brcol} // 1 ) - 1 );
+    _errat( 'syntax error', $L, $_->{col} ) for grep { $_->{semi} } @t;
+    if ( @t && !$t[0]{quoted} && $t[0]{text} =~ /\A:/ ) {
+        my $c = shift @t;
+        _errat( "bad command name $c->{text}", $L, $c->{col} ) unless _is_script($c);
+        _gap() unless $c->{text} eq ':len' && !defined $c->{br} && @t == 1;
+        my $x = _value( $s, $path, $t[0], $L );
+        _gap() unless $x->{list};
+        return { num => scalar @{ $x->{list} } };
+    }
+    my ( $p, @r ) = _navigate( $s, $path, \@t );
+    my $ct = shift @r or _errat( 'expected command name', $L, $v->{brcol} // 1 );
+    my ( $what, $cmd ) = defined $ct->{br} || $ct->{quoted} ? () : _resolve_word( $s, $p, $ct->{text} );
+    unless ( $what && $what eq 'cmd' ) {
+        _gap() if !$ct->{quoted} && $ct->{text} eq 'get';
+        _errat( "bad command name $ct->{text}", $L, $ct->{col} );
+    }
+    return { list => [ _bracket( $s, $path, $v, $L ) ] } if $cmd eq 'find';
+    _gap() unless $cmd eq 'print' && _kind( $s, $p ) eq 'list'
+        && grep { !$_->{quoted} && !defined $_->{br} && $_->{text} eq 'count-only' } @r;
+    return { num => _c_print( $s, $p, \@r, $L ) };
 }
 
 # --- Ausgabe ------------------------------------------------------------------

@@ -1,6 +1,10 @@
 Revision history for Langertha-Holmgang
 
 {{$NEXT}}
+  - RouterOS simulator: :put prints a quoted text, a whole number,
+    [:len [... find ...]] and [... print count-only ...]; the other
+    scripting commands, variables and { } blocks answer empty with a
+    sim_gap instead of "bad command name"; an unknown :name stays an error
   - Target reads a Langertha::Error when the engine gives one: the whole
     response body (also under a real event loop), the status and Langertha's
     kind; a failure that arrives as text is classified by its text as before
