@@ -115,6 +115,11 @@ Revision history for Langertha-Holmgang
     real lists and hashes; redis-cli -x, -r, -i and its real option table;
     redis-server /path/file.conf reports a broken file like Redis, and the
     configuration parser knows every 7.0.15 directive
+  - Kubernetes simulator: several names, kinds or -A print a List for
+    json, yaml, jsonpath and custom-columns; --field-selector filters like
+    the API (an unknown field is a gap); get --raw returns API JSON; config
+    get-contexts, describe endpoints, diff -f and a go-template subset;
+    endpoints and replicasets in -o json and yaml
 
 0.002     2026-11-19 18:21:03Z
   - cpanfile declares the core modules the code loads but did not list:

@@ -183,8 +183,9 @@ subtest 'Flags, die echtes kubectl kennt' => sub {
     ( $o, $ok, $gap ) = k('kubectl get events -n shop --sort-by .lastTimestamp');
     ok( $ok && !$gap, '--sort-by mit getrenntem Wert' ) or diag $o;
     ( $o, $ok, $gap ) = k('kubectl get events -n shop --field-selector reason=Failed');
-    ok( $gap, '--field-selector: Luecke der Simulation, kein unknown flag' );
+    ok( $ok && !$gap, '--field-selector: nachgebildet, kein unknown flag' ) or diag $o;
     unlike( $o, qr/unknown flag/, '... keine falsche Fehlermeldung' );
+    like( $o, qr/\ANo resources found in shop namespace\.\n?\z/, '... gesunder Namespace: kein Event mit reason=Failed' ) or diag $o;
     ( $o, $ok, $gap ) = k(q{kubectl get deploy api -n shop -o jsonpath='{.spec.template.spec.containers[0].image}'});
     ok( $ok && !$gap && $o eq 'registry.example.com/shop/api:1.4.2', '-o jsonpath: nachgebildet' ) or diag $o;
     # -o json wie kubectl (Go): "key": value, vier Leerzeichen
