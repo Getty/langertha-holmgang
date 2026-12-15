@@ -55,6 +55,13 @@ approximate. There is no file access (no C<write>).
       /ip address: [ { address: 192.168.88.1/24, interface: bridge, network: 192.168.88.0 } ]
       /ip route:   [ { dst-address: 0.0.0.0/0, gateway: 203.0.113.1, distance: "1" } ]
       /ip dhcp-server lease: [ { address: 192.168.88.20, mac-address: "AA:BB:CC:00:00:01", server: dhcp1, dynamic: "yes" } ]
+      /ip firewall nat:                # counters (optional): bytes, packets
+        - { chain: srcnat, action: masquerade, bytes: 56, packets: 1 }
+      /interface:                      # counters (optional): see below
+        - { name: ether1, running: "yes", rx-byte: 28805078, tx-byte: 8117511, rx-packet: 221798, tx-packet: 17287 }
+      /routing ospf neighbor:          # read only, every neighbor dynamic (flag D)
+        - { instance: ospf-v2, area: backbone, interface: ether3, address: 10.0.23.2,
+            router-id: 10.255.255.3, state: Full, state-changes: 6, adjacency: 50s, timeout: 30s }
     settings:                          # settings menus: a hash
       /ip dns: { servers: "9.9.9.9", allow-remote-requests: "yes" }
     reboots: 1                         # set only by the simulator (/system reboot)
@@ -67,6 +74,19 @@ counts as empty; it is created on the first C<add>. Menus in the state that
 the simulator does not know are kept as lists without checking their
 properties. C<disabled=no> is written only when the key was already there.
 
+Counters are read-only properties of the entry: C<bytes> and C<packets> on
+the rules of C</ip firewall filter|nat|mangle|raw>, C<rx-byte>, C<tx-byte>,
+C<rx-packet>, C<tx-packet>, C<rx-drop>, C<tx-drop>, C<tx-queue-drop>,
+C<rx-error>, C<tx-error> on C</interface> (whole numbers). They appear only
+in C<print stats>, C<where> and C<get>, never in C<print>, C<as-value> or
+C<export>; C<set> refuses them, C<reset-counters N> and
+C<reset-counters-all> (firewall) set those present to 0.
+
+C</routing ospf neighbor> holds the OSPF neighbors with C<instance>,
+C<area>, C<interface>, C<address>, C<priority>, C<router-id>, C<dr>,
+C<bdr>, C<state> (C<Full>, C<ExStart>, C<2-Way> …), C<state-changes>,
+C<adjacency>, C<timeout>; only the simulation changes it.
+
 =head2 Menus
 
 Lists: C</ip firewall filter|nat|mangle|raw|address-list>, C</ip address>,
@@ -75,7 +95,8 @@ C</ip dhcp-server lease>, C</ip dhcp-client>, C</ip dns static>, C</ip arp>,
 C</interface> (no add/remove), C</interface ethernet> (no add/remove),
 C</interface pppoe-client|vlan|bridge|bridge port|list|list member|wireguard|wireguard peers>.
 Settings: C</ip dns>, C</system identity> (writes C<identity>).
-Read only: C</system resource>. Each menu has a list of allowed properties
+Read only: C</system resource>, C</ip pool used>, C</routing ospf neighbor>
+(every other menu under C</routing> is a gap). Each menu has a list of allowed properties
 (also the order in C<print>); C<action> only from the menu's value list;
 required properties on C<add> (firewall: C<chain>).
 
@@ -99,9 +120,43 @@ C<set N[,M] k=v !k k="">, C<remove>, C<disable>, C<enable>,
 C<comment N comment="x">, C<move N [destination=]M> (entry N moves in front of
 the entry that now has number M; without a destination to the end; only
 firewall, DNS static, bridge ports), C<find>, C<make-static> (leases),
-C<reset-counters> (firewall), C<export>. Numbers: C<0>, C<0,2>, C<[find …]>,
+C<reset-counters> (firewall), C<export>, C<get N [property]>, C<edit>.
+Numbers: C<0>, C<0,2>, C<[find …]>,
 for menus with C<name> also the name. Numbers always count over the whole list
 (also after C<print where>).
+
+=item print stats
+
+In C</ip firewall filter|nat|mangle|raw> and C</interface>, C<print stats>
+(also C<static>, C<where …>) prints the counters as a RouterOS 7 table: a
+C<Flags:> line only for flags that are set (C<X - DISABLED; D - DYNAMIC>, one
+fixed place per flag), the C<Columns:> line (wrapped before 80 characters),
+the header, a comment as C<;;; text> above its row, numbers right-aligned with
+a space every three digits. Firewall columns: C<CHAIN, ACTION, BYTES,
+PACKETS>; C</interface>: C<NAME, RX-BYTE, TX-BYTE, RX-PACKET, TX-PACKET,
+RX-DROP, TX-DROP, TX-QUEUE-DROP, RX-ERROR, TX-ERROR>. A row longer than 79
+characters shrinks the last five C</interface> columns to one character,
+from the right. Without counters on every entry of the list, with no row to
+print, with a value that does not fit a shrunk column, or with C<detail>,
+C<terse>, C<count-only>, C<print stats> is a gap; a line with an
+unsimulated C<print … stats> (any other menu) stays a gap as a whole.
+
+=item get and edit
+
+C<get N [property]> (lists) and C<get [property]> (settings,
+C</system resource>) print nothing, as on RouterOS, where C<get> only
+returns its value to C<:put>. An item that does not exist, more than one
+item, an unknown property or C<k=v> arguments are a gap (the RouterOS
+messages for them are not modelled). C<edit> opens the console editor and is
+always a gap.
+
+=item /routing ospf neighbor
+
+C<print> (also C<where …>, C<count-only>) prints the neighbors as RouterOS 7
+does: C<Flags: D - DYNAMIC>, then per neighbor C<N D> and the properties as
+C<k=v> in the order above, C<state> in quotes, wrapped before 80 characters
+with an indent of four, a blank line between neighbors. No neighbor in the
+state, or C<print> with other options, is a gap.
 
 =item find and where
 
@@ -141,8 +196,14 @@ observations (C<observe>) take precedence and never reach the simulator.
 =item Scripting
 
 C<:put> prints one value: text in quotes (C<:put "x">), a whole number
-(C<:put 42>), C<[:len [… find …]]> (the number of hits) or
-C<[… print count-only …]> (the count, with C<where>). Paths in the
+(C<:put 42>), C<[:len [… find …]]> (the number of hits),
+C<[… print count-only …]> (the count, with C<where>) or
+C<[… print as-value …]> (with C<where>, in list menus): per entry C<.id=*N>
+(N in hex from its place in the list, not a stable internal ID) and the
+properties C<print> shows (no flags, no counters), sorted, all joined with
+C<;> — C<.id=*1;address=192.168.88.1/24;interface=bridge;network=192.168.88.0;.id=*2;…>.
+C<as-value> outside C<:put [ ]>, in a settings menu, with no hit or with
+other print options is a gap. Paths in the
 brackets are relative to the session's menu, as on the console. Everything
 else of the scripting language is a gap with an empty answer: the other
 C<:> commands (C<:local>, C<:global>, C<:set>, C<:foreach>, C<:if>, C<:pick>
@@ -157,9 +218,12 @@ C<bad command name :name>.
 =head2 Limits
 
 No scripting beyond the above (no variables, no loops), no C<edit>, no
-C<get> outside C<:put [ ]>, no internal IDs (C<*1>), no dynamic routes from connected networks in
-C</ip route print>, no table view, no wrapping of long lines, no logs, no
-C</tool sniffer>.
+value from C<get> inside C<:put [ ]>, no stable internal IDs, no dynamic routes from connected networks in
+C</ip route print>, no table view and no wrapping of long lines in C<print>
+(except C<print stats> and C</routing ospf neighbor print>), no logs, no
+C</tool sniffer>, no C<print stats> in other menus (C</ip dhcp-server lease>
+included), no C</ip firewall connection>, C</ip service>,
+C</system routerboard>, C</tool fetch>, C</tool torch>, C<monitor>.
 
 =cut
 
@@ -169,7 +233,14 @@ my %MENU;
 
 sub _menu {
     my ( $path, %o ) = @_;
-    my $m = { kind => 'list', flags => \@FLAGS, props => [], readonly => [], required => [], %o, path => $path };
+    my $m = {
+        kind => 'list', flags => \@FLAGS, props => [], readonly => [], required => [], counters => [], %o,
+        path => $path,
+    };
+    # Zaehler: nur lesbar, nur in print stats (und where/get), nie in print oder export
+    $m->{props}    = [ @{ $m->{props} },    @{ $m->{counters} } ];
+    $m->{readonly} = [ @{ $m->{readonly} }, @{ $m->{counters} } ];
+    $m->{hidden}   = { map { $_ => 1 } @{ $m->{counters} } };
     $m->{is_prop}  = { map { $_ => 1 } @{ $m->{props} }, 'comment', map { $_->[1] } @{ $m->{flags} } };
     $m->{ro}       = { map { $_ => 1 } @{ $m->{readonly} }, grep { $_ ne 'disabled' } map { $_->[1] } @{ $m->{flags} } };
     $m->{is_flag}  = { map { $_->[1] => 1 } @{ $m->{flags} } };
@@ -189,25 +260,31 @@ my @FW = qw(
 );
 my @FW_ACT = qw( accept add-dst-to-address-list add-src-to-address-list jump log passthrough return );
 my @RUN    = ( [ X => 'disabled' ], [ R => 'running' ] );
+# print stats der Firewall: Spalten und Zaehler wie RouterOS 7
+my @FW_STATS = (
+    counters   => [qw( bytes packets )],
+    stats      => [qw( chain action bytes packets )],
+    stats_need => [qw( bytes packets )],
+);
 
 _menu '/ip firewall filter',
     props    => [ @FW, qw( reject-with hw-offload ) ],
     actions  => [ @FW_ACT, qw( drop fasttrack-connection reject tarpit ) ],
-    required => ['chain'], move => 1, fw => 1;
+    required => ['chain'], move => 1, fw => 1, @FW_STATS;
 _menu '/ip firewall nat',
     props    => [ @FW, qw( to-addresses to-ports randomise ) ],
     actions  => [ @FW_ACT, qw( dst-nat endpoint-independent-nat masquerade netmap redirect same src-nat ) ],
-    required => ['chain'], move => 1, fw => 1;
+    required => ['chain'], move => 1, fw => 1, @FW_STATS;
 _menu '/ip firewall mangle',
     props => [ @FW, qw( new-connection-mark new-packet-mark new-routing-mark new-mss new-dscp new-ttl
         new-priority route-dst sniff-id sniff-target sniff-target-port ) ],
     actions => [ @FW_ACT, qw( change-dscp change-mss change-ttl clear-df fasttrack-connection mark-connection
         mark-packet mark-routing route set-priority sniff-pc sniff-tzsp strip-ipv4-options ) ],
-    required => ['chain'], move => 1, fw => 1;
+    required => ['chain'], move => 1, fw => 1, @FW_STATS;
 _menu '/ip firewall raw',
     props    => [@FW],
     actions  => [ @FW_ACT, qw( drop notrack ) ],
-    required => ['chain'], move => 1, fw => 1;
+    required => ['chain'], move => 1, fw => 1, @FW_STATS;
 _menu '/ip firewall address-list',
     props => [qw( list address timeout creation-time )], readonly => ['creation-time'], required => [qw( list address )];
 _menu '/ip address', props => [qw( address network interface )], required => [qw( address interface )];
@@ -251,7 +328,10 @@ _menu '/interface',
     props => [qw( name default-name type mtu actual-mtu l2mtu max-l2mtu mac-address last-link-up-time
         link-downs )],
     readonly => [qw( default-name type actual-mtu max-l2mtu mac-address last-link-up-time link-downs )],
-    flags => [ [ D => 'dynamic' ], [ X => 'disabled' ], [ R => 'running' ], [ S => 'slave' ] ], noadd => 1;
+    flags => [ [ D => 'dynamic' ], [ X => 'disabled' ], [ R => 'running' ], [ S => 'slave' ] ], noadd => 1,
+    counters => [qw( rx-byte tx-byte rx-packet tx-packet rx-drop tx-drop tx-queue-drop rx-error tx-error )],
+    stats    => [qw( name rx-byte tx-byte rx-packet tx-packet rx-drop tx-drop tx-queue-drop rx-error tx-error )],
+    stats_need => [qw( rx-byte tx-byte rx-packet tx-packet )], stats_shrink => 5;
 _menu '/interface ethernet',
     props => [qw( name default-name mtu l2mtu mac-address arp auto-negotiation speed )],
     readonly => ['default-name'], flags => \@RUN, noadd => 1;
@@ -273,6 +353,11 @@ _menu '/interface wireguard peers',
     props => [qw( name interface public-key endpoint-address endpoint-port allowed-address preshared-key
         persistent-keepalive )],
     required => [qw( interface public-key )];
+# OSPF-Nachbarn: nur lesen, immer dynamisch (Flag D); der Rest von /routing ist eine Luecke
+_menu '/routing ospf neighbor',
+    props => [qw( instance area interface address priority router-id dr bdr state state-changes adjacency
+        timeout )],
+    flags => [ [ D => 'dynamic' ] ], derived => 1, ospf => 1;
 
 # Reihenfolge der Bloecke in export (wie RouterOS: erst Schnittstellen, dann IP)
 my @EXPORT_ORDER = (
@@ -297,9 +382,11 @@ my %CMD = (
     comment         => \&_c_comment,
     move            => \&_c_move,
     find            => \&_c_find,
+    get             => \&_c_get,
+    edit            => \&_c_edit,
     'make-static'   => \&_c_make_static,
-    'reset-counters'     => \&_c_noop,
-    'reset-counters-all' => \&_c_noop,
+    'reset-counters'     => \&_c_reset_counters,
+    'reset-counters-all' => \&_c_reset_counters_all,
     reboot          => \&_c_reboot,
     shutdown        => \&_c_shutdown,
     ping            => \&_c_ping,
@@ -329,16 +416,25 @@ with the error message.
 
 # Echte RouterOS-Menues und -Optionen, die der Simulator nicht nachbildet: die
 # Zeile bekommt eine neutrale (leere) Antwort und wird als Luecke gemeldet.
+# Menuewoerter durch Leerzeichen oder / getrennt (/ip service, /ip/service).
 our $GAP_RE = qr{
     \A\s*/?\s*(?:
-        log\b | tool\s+(?!traceroute\b|ping\b)\S | ppp\b | routing\b | queue\b | certificate\b | snmp\b | ipv6\b | user\b | file\b | caps-man\b
-      | system\s+(?:script|scheduler|logging|package|clock|history|ntp|routerboard|health|license|note|backup|upgrade)\b
-      | ip\s+(?:service|neighbor|firewall\s+connection|cloud|ssh|socks|proxy|traffic-flow|upnp|ipsec|hotspot|smb|settings|kid-control)\b
-      | interface\s+(?:monitor-traffic|ethernet\s+monitor|wireless|wifi|lte|sstp-client|l2tp-client|ovpn-client|bonding|eoip|gre)\b
+        log\b | tool[\s/]+(?!traceroute\b|ping\b)[^\s/] | ppp\b | routing\b(?![\s/]+ospf[\s/]+neighbor\b) | queue\b
+      | certificate\b | snmp\b | ipv6\b | user\b | file\b | caps-man\b
+      | system[\s/]+(?:script|scheduler|logging|package|clock|history|ntp|routerboard|health|license|note|backup
+            |upgrade)\b
+      | ip[\s/]+(?:service|neighbor|firewall[\s/]+connection|cloud|ssh|socks|proxy|traffic-flow|upnp|ipsec|hotspot|smb
+            |settings|kid-control)\b
+      | interface[\s/]+(?:monitor-traffic|ethernet[\s/]+monitor|wireless|wifi|lte|sstp-client|l2tp-client|ovpn-client
+            |bonding|eoip|gre)\b
     )
-  | \bprint\b.*\b(?:stats|interval|follow|follow-only|oid|without-paging|brief|value-list|as-value|stats-detail)\b
+  | \bprint\b.*\b(?:interval|follow|follow-only|oid|without-paging|brief|value-list|stats-detail)\b
   | \b(?:monitor|monitor-traffic|torch|bandwidth-test|sniffer)\b
 }xi;
+
+# print ... stats: nachgebildet nur in Menues mit Zaehlern im Zustand, sonst die
+# ganze Zeile eine Luecke (wie zuvor ueber $GAP_RE)
+our $STATS_RE = qr{\bprint\b.*\bstats\b}i;
 
 sub run {
     my ( $class, $dev, $command, $ctx ) = @_;
@@ -356,6 +452,7 @@ sub run {
         next if $line =~ /\A\s*(?:#.*)?\z/;
         my $text = $line =~ s/\A\s+|\s+\z//gr;
         if ( $line =~ $GAP_RE ) { push @gaps, $text; next }
+        if ( $line =~ $STATS_RE && !_stats_line_ok( $s, $line, $L ) ) { push @gaps, $text; next }
         my ( $open, $depth ) = _braces($line);
         if ( $open && $line =~ /\A\s*\{|(?:\A|[\s;\[])\:[a-z]/ ) {
             push @gaps, $text;
@@ -521,7 +618,7 @@ sub _spec {
     return {
         kind => _kind( $s, $path ), path => $path, any => 1, flags => \@FLAGS, props => [], required => [],
         is_prop => { comment => 1, map { $_->[1] => 1 } @FLAGS }, ro => { dynamic => 1, invalid => 1 },
-        is_flag => { map { $_->[1] => 1 } @FLAGS }, has_name => 1,
+        is_flag => { map { $_->[1] => 1 } @FLAGS }, has_name => 1, hidden => {},
     };
 }
 
@@ -530,16 +627,16 @@ sub _commands {
     my $kind = _kind( $s, $path );
     my $m    = _spec( $s, $path );
     my @c;
-    if ( $kind eq 'list' && $m->{derived} ) { push @c, qw( print find ) }
+    if ( $kind eq 'list' && $m->{derived} ) { push @c, qw( print find get ) }
     elsif ( $kind eq 'list' ) {
-        push @c, qw( print export find set disable enable comment );
+        push @c, qw( print export find set disable enable comment get edit );
         push @c, qw( add remove ) unless $m->{noadd};
         push @c, 'move'        if $m->{move};
         push @c, 'make-static' if $m->{lease};
         push @c, qw( reset-counters reset-counters-all ) if $m->{fw};
     }
-    elsif ( $kind eq 'settings' ) { push @c, qw( print set export ) }
-    elsif ( $kind eq 'resource' ) { push @c, 'print' }
+    elsif ( $kind eq 'settings' ) { push @c, qw( print set export get edit ) }
+    elsif ( $kind eq 'resource' ) { push @c, qw( print get ) }
     else                          { push @c, 'export' }
     push @c, qw( reboot shutdown ) if $path eq '/system';
     return ( @c, qw( ping traceroute quit ) );
@@ -590,6 +687,8 @@ sub _statement {
     return _script( $s, $path, $ct, \@t, $L ) if !$ct->{quoted} && $ct->{text} =~ /\A:/;
     my ( $what, $cmd ) = defined $ct->{br} || $ct->{quoted} ? () : _resolve_word( $s, $path, $ct->{text} );
     unless ( $what && $what eq 'cmd' ) {
+        # /routing: nur ospf neighbor ist nachgebildet, die anderen Menues dort sind echt
+        _gap() if index( "$path ", '/routing ' ) == 0 && !$MENU{$path};
         my $name = $ct->{text};
         $name = '[' if $name eq '' && defined $ct->{br};
         _errat( "bad command name $name", $L, $ct->{col} );
@@ -854,9 +953,18 @@ sub _value {
         _errat( "bad command name $ct->{text}", $L, $ct->{col} );
     }
     return { list => [ _bracket( $s, $path, $v, $L ) ] } if $cmd eq 'find';
-    _gap() unless $cmd eq 'print' && _kind( $s, $p ) eq 'list'
-        && grep { !$_->{quoted} && !defined $_->{br} && $_->{text} eq 'count-only' } @r;
-    return { num => _c_print( $s, $p, \@r, $L ) };
+    _gap() unless $cmd eq 'print' && _kind( $s, $p ) eq 'list';
+    return { num => _c_print( $s, $p, \@r, $L, 1 ) } if _word( \@r, 'count-only' );
+    _gap() unless _word( \@r, 'as-value' );
+    my $str = _c_print( $s, $p, \@r, $L, 1 );
+    _gap() unless length $str;
+    return { str => $str };
+}
+
+# ein Wort (ohne Anfuehrungszeichen, ohne [ ]) unter den Argumenten
+sub _word {
+    my ( $toks, $w ) = @_;
+    return scalar grep { !$_->{quoted} && !defined $_->{br} && $_->{text} eq $w } @$toks;
 }
 
 # --- Ausgabe ------------------------------------------------------------------
@@ -875,7 +983,8 @@ sub _pairs {
     my ( $spec, $it ) = @_;
     my %in = map { $_ => 1 } @{ $spec->{props} };
     my @k  = ( ( grep { exists $it->{$_} } @{ $spec->{props} } ), ( sort grep { !$in{$_} } keys %$it ) );
-    return map { "$_=" . _q( $it->{$_} // '' ) } grep { $_ ne 'comment' && !$spec->{is_flag}{$_} } @k;
+    return map { "$_=" . _q( $it->{$_} // '' ) }
+        grep { $_ ne 'comment' && !$spec->{is_flag}{$_} && !$spec->{hidden}{$_} } @k;
 }
 
 sub _flags {
@@ -902,24 +1011,30 @@ sub _settings_get {
 
 sub _resource {
     my ($s) = @_;
-    my @r = (
+    my @r = _resource_pairs();
+    my @l;
+    while ( my ( $k, $v ) = splice @r, 0, 2 ) { push @l, sprintf '%19s: %s', $k, $v }
+    return join "\n", @l;
+}
+
+sub _resource_pairs {
+    return (
         uptime => '3d04:12:31', version => "$VERSION_ROS (stable)", 'build-time' => '2024-11-26 13:15:01',
         'factory-software' => '7.1', 'free-memory' => '811.5MiB', 'total-memory' => '1024.0MiB',
         cpu => 'ARMv7', 'cpu-count' => 4, 'cpu-load' => '2%', 'free-hdd-space' => '3.4MiB',
         'total-hdd-space' => '16.0MiB', 'architecture-name' => 'arm', 'board-name' => 'hEX',
         platform => 'MikroTik',
     );
-    my @l;
-    while ( my ( $k, $v ) = splice @r, 0, 2 ) { push @l, sprintf '%19s: %s', $k, $v }
-    return join "\n", @l;
 }
 
 # --- Befehle ------------------------------------------------------------------
 
+# $value: aufgerufen aus :put [ ] (as-value liefert dann den Text des Arrays)
 sub _c_print {
-    my ( $s, $path, $toks, $L ) = @_;
+    my ( $s, $path, $toks, $L, $value ) = @_;
     my $kind = _kind( $s, $path );
     my $spec = _spec( $s, $path );
+    _gap() if _word( $toks, 'as-value' ) && !( $value && $kind eq 'list' );
     if ( $kind eq 'resource' ) { _args( $spec, $toks, $L, words => ['without-paging'] ); return _resource($s) }
     if ( $kind eq 'settings' ) {
         _args( $spec, $toks, $L, words => ['without-paging'] );
@@ -937,11 +1052,23 @@ sub _c_print {
         _errat( 'expected end of command', $L, $t[$wi]{col} + 5 ) unless @w;
         @t = @t[ 0 .. $wi - 1 ];
     }
-    my $a    = _args( $spec, \@t, $L, words => [qw( detail terse brief without-paging count-only )] );
+    my @words = qw( detail terse brief without-paging count-only as-value );
+    push @words, qw( stats static ) if $spec->{stats} && _word( \@t, 'stats' );
+    my $a    = _args( $spec, \@t, $L, words => \@words );
     my $cond = defined $wi ? _cond( $spec, \@w, $L ) : sub {1};
     my $list = _list( $s, $path );
     my @idx  = grep { $cond->( $list->[$_] ) } 0 .. $#$list;
-    return scalar @idx if $a->{word}{'count-only'};
+    my %w    = %{ $a->{word} };
+    return scalar @idx if $w{'count-only'} && !$w{stats};
+    _gap() if ( $w{'as-value'} || $w{stats} || $spec->{ospf} ) && grep { $w{$_} } qw( detail terse brief count-only );
+    return _as_value( $spec, $list, \@idx ) if $w{'as-value'};
+    if ( $w{stats} ) {
+        _gap() unless _stats_ok( $s, $path );
+        @idx = grep { !_yes( $list->[$_]{dynamic} ) } @idx if $w{static};
+        _gap() unless @idx;
+        return _table( $spec, $list, \@idx, $spec->{stats}, $spec->{stats_shrink} );
+    }
+    return _ospf_print( $spec, $list, \@idx ) if $spec->{ospf};
     if ( $a->{word}{terse} ) {
         return join "\n", map {
             my $it = $list->[$_];
@@ -952,6 +1079,133 @@ sub _c_print {
     my @head = @{ $spec->{flags} } ? ( 'Flags: ' . join ', ', map {"$_->[0] - $_->[1]"} @{ $spec->{flags} } ) : ();
     return join "\n", @head unless @idx;
     return join "\n", @head, join( "\n\n", map { _entry( $spec, $_, $list->[$_] ) } @idx );
+}
+
+# Zeile mit print ... stats: nur weiter, wenn jedes print stats darin nachgebildet ist
+sub _stats_line_ok {
+    my ( $s, $line, $L ) = @_;
+    my $ok = eval {
+        my $path = $s->{path};
+        for my $st ( _statements( $line, $L ) ) {
+            my ( $p, @t ) = _navigate( $s, $path, $st );
+            unless (@t) { $path = $p; next }
+            my $ct = shift @t;
+            next if $ct->{quoted} || defined $ct->{br};
+            my ( $what, $cmd ) = _resolve_word( $s, $p, $ct->{text} );
+            next unless $what && $what eq 'cmd' && $cmd eq 'print' && _word( \@t, 'stats' );
+            return 0 unless _stats_ok( $s, $p );
+        }
+        1;
+    };
+    return $ok ? 1 : 0;
+}
+
+# print stats ist nachgebildet: Menue mit Zaehlern, jeder Eintrag hat sie als Zahl
+sub _stats_ok {
+    my ( $s, $path ) = @_;
+    my $spec = _spec( $s, $path );
+    return 0 unless $spec->{stats};
+    my $list = _list( $s, $path );
+    return 0 unless @$list;
+    for my $it (@$list) {
+        return 0 if grep { !defined $it->{$_} || $it->{$_} !~ /\A\d+\z/ } @{ $spec->{stats_need} };
+    }
+    return 1;
+}
+
+sub _thousands {
+    my ($v) = @_;
+    return "$v" unless "$v" =~ /\A\d+\z/;
+    ( my $r = reverse "$v" ) =~ s/(\d{3})(?=\d)/$1 /g;
+    return scalar reverse $r;
+}
+
+# Tabelle wie RouterOS 7: Flags (nur gesetzte, je Flag eine feste Stelle),
+# Columns, Kopf, ;;; Kommentar vor der Zeile; Zaehler rechtsbuendig. Passt die
+# Zeile nicht in 79 Zeichen, schrumpfen von rechts bis zu $shrink Spalten auf ein
+# Zeichen; was dann nicht passt, ist eine Luecke.
+sub _table {
+    my ( $spec, $list, $idx, $cols, $shrink ) = @_;
+    my @fl = grep { my $f = $_->[1]; grep { _yes( $list->[$_]{$f} ) } @$idx } @{ $spec->{flags} };
+    my ($iw) = sort { $b <=> $a } map {length} @$idx;
+    my @c;
+    for my $k (@$cols) {
+        my $num   = $spec->{hidden}{$k};
+        my @cell  = map { my $v = $list->[$_]{$k}; !defined $v ? '' : $num ? _thousands($v) : "$v" } @$idx;
+        my ($w)   = sort { $b <=> $a } map {length} uc $k, @cell;
+        push @c, { title => uc $k, num => $num, cell => \@cell, w => $w };
+    }
+    my $pre   = $iw + 1 + ( @fl ? @fl + 1 : 0 );
+    my $width = sub { my $t = $pre + 2 * $#c; $t += $_->{w} for @c; return $t };
+    my $n     = 0;
+    while ( $width->() > 79 ) {
+        _gap() if $n >= ( $shrink // 0 );
+        my $c = $c[ -1 - $n++ ];
+        _gap() if grep { length > 1 } @{ $c->{cell} };
+        $c->{w}     = 1;
+        $c->{title} = substr $c->{title}, 0, 1;
+    }
+    my $fmt = sub { my ( $c, $v ) = @_; return sprintf $c->{num} ? '%*s' : '%-*s', $c->{w}, $v };
+    my $row = sub {
+        my ( $num, $flags, @v ) = @_;
+        my $l = sprintf( '%*s ', $iw, $num ) . ( @fl ? "$flags " : '' );
+        return _rtrim( $l . join '  ', map { $fmt->( $c[$_], $v[$_] ) } 0 .. $#c );
+    };
+    my @l;
+    push @l, 'Flags: ' . join '; ', map { "$_->[0] - " . uc $_->[1] } @fl if @fl;
+    my $cl = 'Columns:';
+    for my $i ( 0 .. $#$cols ) {
+        my $word = uc( $cols->[$i] ) . ( $i < $#$cols ? ',' : '' );
+        if ( length($cl) + 1 + length($word) > 79 ) { push @l, $cl; $cl = ( ' ' x 9 ) . $word }
+        else                                       { $cl .= " $word" }
+    }
+    push @l, $cl, $row->( '#', ' ' x @fl, map { $_->{title} } @c );
+    for my $j ( 0 .. $#$idx ) {
+        my $it = $list->[ $idx->[$j] ];
+        push @l, ";;; $it->{comment}" if defined $it->{comment} && length $it->{comment};
+        push @l, $row->( $idx->[$j], join( '', map { _yes( $it->{ $_->[1] } ) ? $_->[0] : ' ' } @fl ),
+            map { $_->{cell}[$j] } @c );
+    }
+    return join "\n", @l;
+}
+
+# :put [print as-value]: je Eintrag .id=*N (N hexadezimal aus der Stelle) und die
+# Eigenschaften, die print zeigt (ohne Flags und Zaehler), alphabetisch; alles mit ;
+sub _as_value {
+    my ( $spec, $list, $idx ) = @_;
+    return join ';', map {
+        my $it = $list->[$_];
+        my %h  = (
+            '.id' => sprintf( '*%x', $_ + 1 ),
+            map { $_ => $it->{$_} }
+                grep { !$spec->{is_flag}{$_} && !$spec->{hidden}{$_} && defined $it->{$_} && length $it->{$_} }
+                keys %$it,
+        );
+        join ';', map {"$_=$h{$_}"} sort keys %h;
+    } @$idx;
+}
+
+# /routing ospf neighbor print: Flag D, k=v, state in Anfuehrungszeichen, Umbruch vor 80 Zeichen
+sub _ospf_print {
+    my ( $spec, $list, $idx ) = @_;
+    _gap() unless @$idx;
+    my ($iw) = sort { $b <=> $a } map {length} @$idx;
+    my @b;
+    for my $i (@$idx) {
+        my $it  = $list->[$i];
+        my %in  = map { $_ => 1 } @{ $spec->{props} };
+        my @k   = ( ( grep { exists $it->{$_} } @{ $spec->{props} } ), ( sort grep { !$in{$_} } keys %$it ) );
+        my $cur = sprintf '%*d D', $iw, $i;
+        my $ind = ' ' x ( length($cur) + 1 );
+        my ( @l, $n );
+        for my $k ( grep { $_ ne 'comment' && !$spec->{is_flag}{$_} && defined $it->{$_} } @k ) {
+            my $kv = $k eq 'state' ? 'state="' . ( $it->{state} =~ s/(["\\])/\\$1/gr ) . '"' : "$k=" . _q( $it->{$k} );
+            if ( $n++ && length($cur) + 1 + length($kv) > 79 ) { push @l, $cur; $cur = $ind . $kv }
+            else                                                { $cur .= " $kv" }
+        }
+        push @b, join "\n", @l, $cur;
+    }
+    return join "\n", 'Flags: D - DYNAMIC', join "\n\n", @b;
 }
 
 sub _export_block {
@@ -1173,6 +1427,31 @@ sub _c_find {
     return '';
 }
 
+# get ID WERT / get WERT: RouterOS gibt den Wert ohne :put nicht aus. Was RouterOS
+# ablehnen wuerde (die Meldungen sind nicht belegt), ist eine Luecke.
+sub _c_get {
+    my ( $s, $path, $toks, $L ) = @_;
+    my $kind = _kind( $s, $path );
+    my $spec = _spec( $s, $path );
+    my @pos  = @$toks;
+    _gap() if grep { $_->{quoted} || $_->{text} =~ /=/ } @pos;
+    my %known;
+    if ( $kind eq 'list' ) {
+        my $num  = shift @pos or _gap();
+        my @refs = eval { _refs( $s, $spec, $path, _list( $s, $path ), $num, $L ) };
+        _gap() unless @refs == 1;
+        %known = ( %{ $spec->{is_prop} }, $spec->{any} ? ( map { $_ => 1 } keys %{ $refs[0] } ) : () );
+    }
+    elsif ( $kind eq 'settings' ) { %known = map { $_ => 1 } @{ $spec->{props} }, keys %{ _settings_get( $s, $spec ) } }
+    else                          { my %r = _resource_pairs(); %known = map { $_ => 1 } keys %r }
+    _gap() if @pos > 1;
+    _gap() if @pos && ( defined $pos[0]{br} || !$known{ $pos[0]{text} } );
+    return '';
+}
+
+# edit oeffnet den Editor der Konsole: immer eine Luecke
+sub _c_edit { _gap() }
+
 sub _c_make_static {
     my ( $s, $path, $toks, $L ) = @_;
     my $spec = _spec( $s, $path );
@@ -1181,13 +1460,17 @@ sub _c_make_static {
     return '';
 }
 
-sub _c_noop {
-    my ( $s, $path, $toks, $L ) = @_;
+# reset-counters N / reset-counters-all: Zaehler, die im Zustand stehen, auf 0
+sub _c_reset_counters {
+    my ( $s, $path, $toks, $L, $all ) = @_;
     my $spec = _spec( $s, $path );
     my $a    = _args( $spec, $toks, $L, keys => ['numbers'], pos => 1 );
-    _numbers( $s, $spec, $path, $a, $L ) if @{ $a->{pos} } || @{ $a->{kv} };
+    my @refs = @{ $a->{pos} } || @{ $a->{kv} } ? _numbers( $s, $spec, $path, $a, $L ) : ();
+    @refs = @{ _list( $s, $path ) } if $all;
+    for my $e (@refs) { exists $e->{$_} and $e->{$_} = 0 for @{ $spec->{counters} } }
     return '';
 }
+sub _c_reset_counters_all { return _c_reset_counters( @_[ 0 .. 3 ], 1 ) }
 
 sub _c_reboot {
     my ( $s, $path, $toks, $L ) = @_;

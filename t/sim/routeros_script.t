@@ -128,4 +128,121 @@ subtest 'unbekannte Befehle bleiben Fehler' => sub {
     is_deeply $d, $orig, 'kein Fehler hat den Zustand beruehrt';
 };
 
+# :put [... print as-value]: die Eintraege als key=value, je Eintrag zuerst .id=*N
+# (N hexadezimal, aus der Stelle in der Liste), dann die Eigenschaften, die print
+# zeigt, alphabetisch und ohne Flags; Eintraege und Paare durch ; getrennt.
+# Ohne :put, in Einstellungs-Menues, ohne Treffer und mit anderen print-Optionen
+# bleibt as-value eine Luecke, nur diese Anweisung.
+subtest ':put [print as-value]' => sub {
+    my $d = {
+        type  => 'routeros',
+        menus => {
+            '/ip address' => [
+                { address => '192.168.88.1/24', interface => 'bridge', network => '192.168.88.0', comment => 'defconf' },
+                { address => '192.168.69.190/24', interface => 'ether1', network => '192.168.69.0', disabled => 'yes' },
+            ],
+            '/ip route' => [
+                { 'dst-address' => '0.0.0.0/0', gateway => '203.0.113.1' },
+                { 'dst-address' => '111.111.111.1/32', gateway => 'ether1', distance => 255, 'pref-src' => '111.111.111.1',
+                  dynamic => 'yes' },
+            ],
+            '/ip firewall filter' => [
+                ( map { { chain => 'input', action => 'accept', bytes => 10, packets => 1 } } 1 .. 10 ),
+                { chain => 'input', action => 'drop', bytes => 0, packets => 0 },
+            ],
+        },
+        settings => { '/ip dns' => { servers => '9.9.9.9' } },
+    };
+    my $run = sub {
+        my ($cmd) = @_;
+        my $orig = clone($d);
+        my ( $out, $ok, $gap ) = $R->run( $d, $cmd );
+        ok $ok, "ok: $cmd" or diag $out;
+        is_deeply $d, $orig, "... Zustand unveraendert: $cmd";
+        return ( $out, $gap );
+    };
+    my ( $out, $gap ) = $run->(':put [/ip address print as-value]');
+    is $out, '.id=*1;address=192.168.88.1/24;comment=defconf;interface=bridge;network=192.168.88.0;'
+        . '.id=*2;address=192.168.69.190/24;interface=ether1;network=192.168.69.0', 'zwei Eintraege, ohne Flags';
+    is $gap, undef, '... keine Luecke';
+    ( $out, $gap ) = $run->(':put [/ip/route/print as-value where gateway="ether1"]');
+    is $out, '.id=*2;distance=255;dst-address=111.111.111.1/32;gateway=ether1;pref-src=111.111.111.1', 'where';
+    is $gap, undef, '... keine Luecke';
+    ( $out, $gap ) = $run->(':put [/ip firewall filter print as-value where action=drop]');
+    is $out, '.id=*b;action=drop;chain=input', 'Nummer hexadezimal, ohne Zaehler';
+    ( $out, $gap ) = $run->("/ip address\n:put [print as-value where interface=bridge]");
+    is $out, '.id=*1;address=192.168.88.1/24;comment=defconf;interface=bridge;network=192.168.88.0',
+        'relativ zum Menue der Sitzung';
+    ( $out, $gap ) = $run->(':put [/ip route print count-only as-value where dynamic]');
+    is $out, '1', 'count-only as-value';
+    is $gap, undef, '... keine Luecke';
+
+    for my $cmd (
+        '/ip address print as-value',
+        ':put [/ip dns print as-value]',
+        ':put [/ip address print as-value where interface=keine]',
+        ':put [/ip address print detail as-value]',
+        ':local a [/ip address print as-value]',
+    ) {
+        ( $out, $gap ) = $run->($cmd);
+        is $out, '', "neutrale (leere) Antwort: $cmd";
+        ok defined $gap && length $gap, "... Luecke: $cmd";
+    }
+    ( $out, $gap ) = $run->('/ip address print as-value; /ip route print count-only');
+    is $out, '2', 'die Luecke ist nur die Anweisung, die naechste laeuft';
+    is $gap, '/ip address print as-value; /ip route print count-only', '... Luecke gemeldet';
+};
+
+# get und edit als eigene Befehle: get gibt ohne :put nichts aus (wie RouterOS),
+# ein get, das RouterOS ablehnen wuerde, ist eine Luecke (die Meldung ist nicht
+# belegt); edit ist der Editor und immer eine Luecke; beide sind nie
+# "bad command name", wo es sie gibt, und aendern den Zustand nicht.
+subtest 'get und edit' => sub {
+    my $d = fresh();
+    $d->{settings} = { '/ip dns' => { servers => '9.9.9.9' } };
+    $d->{menus}{'/ip firewall filter'}[0]{comment} = 'erste';
+    for my $cmd (
+        '/ip firewall filter get 0 chain',
+        '/ip firewall filter get 1',
+        '/ip firewall filter get [find comment="erste"] action',
+        '/ip firewall filter get 1 comment',
+        '/ip dhcp-server lease get 0 mac-address',
+        '/ip dns get servers',
+        '/ip dns get',
+        '/system identity get name',
+        '/system resource get version',
+        "/ip firewall filter\nget 0 chain",
+    ) {
+        my $orig = clone($d);
+        my ( $out, $ok, $gap ) = $R->run( $d, $cmd );
+        ( my $show = $cmd ) =~ s{\n}{\\n}g;
+        ok $ok, "ok: $show" or diag $out;
+        is $out, '', "... get ohne Ausgabe: $show";
+        is $gap, undef, "... keine Luecke: $show";
+        is_deeply $d, $orig, "... Zustand unveraendert: $show";
+    }
+    my ( $out, $ok, $gap ) = $R->run( $d, '/ip firewall filter get 0 chain; /ip firewall filter print count-only' );
+    is $out, '2', 'nach get laeuft die naechste Anweisung';
+    is $gap, undef, '... keine Luecke';
+
+    for (
+        [ '/ip firewall filter get 9 chain',     'Nummer gibt es nicht' ],
+        [ '/ip firewall filter get 0 frobnicate', 'Eigenschaft gibt es nicht' ],
+        [ '/ip firewall filter get',             'ohne Nummer' ],
+        [ '/ip firewall filter get 0,1 chain',   'zwei Eintraege' ],
+        [ '/ip dns get frobnicate',              'Einstellung gibt es nicht' ],
+        [ '/ip firewall filter edit 0 comment',  'edit in einer Liste' ],
+        [ '/ip dns edit servers',                'edit in einem Einstellungs-Menue' ],
+        [ '/system identity edit name',          'edit von identity' ],
+    ) {
+        my ( $cmd, $name ) = @$_;
+        my $g = gap_ok( $cmd, $name );
+        is $g, $cmd, "... Luecke ist die Anweisung: $name";
+    }
+
+    ( $out, $ok, $gap ) = $R->run( fresh(), '/ip get' );
+    ok !$ok, 'get gibt es in /ip nicht';
+    like $out, qr/\Abad command name get \(line 1 column 5\)\z/, '... bad command name';
+};
+
 done_testing;

@@ -9,6 +9,11 @@ Revision history for Langertha-Holmgang
     files vanish on stop; sshd lines, login attempts, nginx check errors and
     wg-quick@ starts are journaled at the device clock; kill -HUP is logged
     by the daemon alone
+  - RouterOS simulator: print stats is built from the counters in the state
+    (firewall filter, nat, mangle and raw, and /interface, as the RouterOS 7
+    table) and reset-counters / reset-counters-all set them to 0; :put
+    [... print as-value ...], get and edit (edit always a gap);
+    /routing ospf neighbor print; gap menus also with / paths (/ip/service)
   - RouterOS simulator: :put prints a quoted text, a whole number,
     [:len [... find ...]] and [... print count-only ...]; the other
     scripting commands, variables and { } blocks answer empty with a
