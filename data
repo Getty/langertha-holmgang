@@ -1,0 +1,28 @@
+---
+claimed_at: 2026-12-15T06:53:21Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T06:53:21Z
+created: 2026-12-03T07:24:01Z
+id: 98
+priority: medium
+started: 2026-12-15T06:21:56Z
+status: done
+tags:
+- wish
+title: 'Report fingerprint: case hash per case, engine commit or dist state, seed
+  per repetition'
+updated: 2026-12-15T06:53:21Z
+---
+
+To compare runs across changing suites one needs a hash per case file in the report (the suite digest changes with any case), the engine's commit or dist version, and a seed per repetition (repetition.seed is always null because Batch sends none). Optionally perl and platform, and engine options of the target.
+
+2026-12-15 06:25 Start (worktree k98-fingerprint on 9a5f5b7). Read card, ADR 0006/0009, Loader digest, Report, Batch resume. Plan: per-case digest from the loader (same adds as the suite digest for that case, plus the head's defaults and tools in a flag-free canonical form), carried as Suite::case_digests, written as optional <case>.digest; generator gains perl and platform (optional). No git/commit read; seed stays as is (Batch sends none).
+
+2026-12-15 06:32 Red tests written (t/loader.t, t/images.t, t/dsl/loader.t, t/dsl/export.t, t/report/build.t, t/report/merge.t, t/batch.t, t/cli/run.t), then code: Loader builds Suite::case_digests beside the unchanged suite digest; Report <case>.digest (optional), generator.perl/platform (optional); Batch passes the case digest. Targeted tests green; now the brief's prove set.
+
+2026-12-15 06:35 Decisions (worker): case digest = SHA-256 over the head's defaults+tools (canonical JSON, every value as text) then the case's exact share of the suite digest (file name+bytes, generated texts, images); suite digest formula unchanged, so older reports still resume. version/title/threshold of suite.yaml do not touch case digests (model never sees them), a tool or default change touches all. Report: <case>.digest (optional, null when unknown), generator.perl (sprintf %vd $^V) and generator.platform ($^O), both optional. No git commit read: dist version is the state. Seed: Batch passes none, Runner sends seed only when given -> repetition.seed stays null; not changed.
+
+2026-12-15 06:39 fertig zur Prüfung. Worktree .claude/worktrees/k98-fingerprint (branch k98-fingerprint on 9a5f5b7), not committed. Green: prove -lr t/report t/cli t/batch.t t/dsl t/loader.t t/images.t t/case.t against the dev Langertha, 26 files, 1114 tests, none skipped; plus t/runner.t t/excerpt.t t/share_suites.t t/runner_sandbox.t t/00-load.t t/no_private_names.t green (t/acceptance_dsl.t skips itself without its env vars). Not run: the full suite. Changed lib: Loader, Suite, Report, Batch, Holmgang.pm (POD). Tests touched under t/ (OWNERS: holmgang-test-writer) per the brief's red-first order. Resume: a changed case always changes the suite digest, which resume already refuses, so resume needs no case-digest check. ADR 0005 and 0006 amendment lines proposed in the report.
+
+2026-12-15 06:53 Commit 30988bd on main. Full suite green, lint of the external suites unchanged. Remaining findings on k139.
