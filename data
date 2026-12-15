@@ -1,0 +1,24 @@
+---
+claimed_at: 2026-12-15T01:10:47Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T01:10:47Z
+created: 2026-12-09T17:28:45Z
+id: 106
+priority: medium
+started: 2026-12-15T00:53:15Z
+status: done
+tags:
+- simulator
+title: 'RouterOS simulator: :put, :len and [ ... ] expressions answer "bad command
+  name"'
+updated: 2026-12-15T01:10:47Z
+---
+
+The RouterOS scripting commands :put, :local, :len, :foreach and [ ... ] expressions around find or print count-only answer "bad command name :put (line 1 column 1)". Real RouterOS accepts them, so the error is false and is not recorded as a gap. A common way to count entries is :put [:len [/ip dhcp-server lease find where server=X]] or :put [/ip ... print count-only where ...], which prints a single number. At least :put with a literal or a [find] / count-only expression should be evaluated, since both already exist as commands; the rest of the scripting language could be a gap. Code: Sim/RouterOS.pm (POD "No scripting language"). Test idea: three leases in the state; :put [:len [/ip dhcp-server lease find]] prints 3; :put "x" prints x; a :foreach loop is recorded as a gap, not as an error.
+
+2026-12-15 00:56 Red test t/sim/routeros_script.t (own states, no suite case): :put literal / [:len [find]] / [print count-only] evaluated, rest of the scripting language (:local, :global, :set, :foreach, :if, variables, { } blocks also over several lines, :pick in [ ]) a gap with empty answer, unknown commands (:frobnicate, bogus inside [ ]) stay errors. 4/4 subtests red before the fix. Real RouterOS could not be reproduced in a container (no CHR image here); forms whose exact output is uncertain (empty string, unquoted words, lists with internal IDs) are gaps.
+
+2026-12-15 01:04 Fix in Sim/RouterOS.pm (branch k106-routeros-put, worktree, not committed): :put evaluates a quoted text, a whole number, [:len [... find ...]] and [... print count-only ...] (relative to the session menu); the other known :commands, variables, :put of a list/empty text, get inside [ ], :command inside [ ] as numbers, and lines opening a { } block (up to the closing brace, across lines) answer empty with a sim_gap; unknown :name keeps 'bad command name :name'. POD 'Scripting' item added, Limits adjusted. t/sim/routeros.t: the claim ':put [find] -> bad command name :put' (the false answer this card is about) replaced by ':frobnicate [find]'. Green: prove -l t/sim/routeros.t t/sim/routeros_pool_used.t t/sim/routeros_script.t t/00-load.t -> 82 tests PASS. Also found (not changed): top-level 'get' and 'edit' (real RouterOS commands) still answer 'bad command name get/edit' instead of a gap; only 'get' inside :put [ ] is a gap now.
+
+2026-12-15 01:10 Commit 06bf2d2 auf main
