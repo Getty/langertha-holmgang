@@ -1,0 +1,26 @@
+---
+claimed_at: 2026-12-15T02:03:33Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T02:03:33Z
+created: 2026-12-09T17:28:20Z
+id: 103
+priority: medium
+started: 2026-12-15T00:43:54Z
+status: done
+tags:
+- simulator
+title: 'PostgreSQL simulator: aggregates and common functions answer "function does
+  not exist"'
+updated: 2026-12-15T02:03:33Z
+---
+
+Every function outside a short list returns "ERROR: function X() does not exist". That error is a false fact about the world and is not recorded as a simulation gap. This affects at least sum, max, min, avg, coalesce, round, upper/lower, left, string_agg. A real PostgreSQL 15 has all of them: sum(bigint) returns numeric, coalesce the first non-NULL argument, string_agg(text, delim) joins the values. Scalar subqueries (SELECT (SELECT count(*) FROM ...)) and casts with a type modifier (::time(0)) are gaps too. Either implement the common aggregates and scalar functions, or record unknown built-ins as a gap, never as a missing function. Code: Sim/Linux/Postgres.pm _fn, last line. Test idea: SELECT sum(n_dead_tup), max(n_dead_tup), coalesce(NULL, 1) FROM pg_stat_user_tables returns numbers; a truly unknown function still gives the real error text with argument types and the HINT line.
+
+2026-12-15 01:08 Red: t/sim/pg_functions.t written (aggregates with PG15 types, GROUP BY/HAVING/DISTINCT, scalar functions, numeric/integer arithmetic, casts, psql alignment, real error texts with LINE/caret/HINT, gaps for unmodelled built-ins). prove -l: 5/5 subtests fail (sum/max/avg answer 'function sum() does not exist'). Expected values verified against postgres:15 in a network-less throwaway container.
+
+2026-12-15 01:41 Gruen: Postgres.pm hat jetzt einen typisierten Ausdrucksparser mit Analyse vor der Auswertung (Spalten, Typen, Funktionen, GROUP-BY-Pruefung, Fehler mit LINE/Zeiger/HINT wie libpq). Aggregate count/sum/avg/max/min/string_agg/bool_and/bool_or, Skalarfunktionen (coalesce, nullif, greatest, least, round, trunc, ceil, floor, abs, upper, lower, left, right, substr, replace, split_part, concat, concat_ws, length, lpad/rpad, trim-Familie, md5, pg_typeof, extract/date_part epoch), numeric/float/int-Semantik wie PG15, Casts inkl. numeric(p,s). Andere pg_proc-Builtins, Unterabfragen, CASE, ::time(0) -> sim_gap; unbekannte Funktion -> echter Fehler mit Argumenttypen und HINT. Spaltenkopf wie FigureColname. Testhelfer in den neuen Tests korrigiert (Name q kollidierte mit dem Quote-Operator, Skalarkontext); rot neu belegt gegen das Original-Modul: pg_functions.t 47 not ok / 8 ok, danach 0 not ok. Gezielte Laeufe gruen: pg_functions, pg_replication_views, postgres, pg_replication_slots_columns, pruefwege, werkzeuge, terminal, linux, docker, linux_messung, haystack. Drift (nur notiert): andere Fehler ohne LINE (column does not exist bleibt einzeilig, bestehender Test), Intervall >= 24h als 26:00:00 statt 1 day 02:00:00, pg_database_size liefert 0, pg_stat_activity fuer Nicht-Privilegierte voll sichtbar, SELECT * auf Altsichten alphabetisch, pg_class.reltuples ganzzahlig statt float4, oid-Spalten tragen Namen, unbekannter Qualifier (missing FROM-clause entry) ist Luecke.
+
+2026-12-15 01:48 Vollsuite auf 86ae54a (rebased auf b5eeca0) grün: Files=120, Tests=3836, PASS; übersprungen nur acceptance_dsl, sandbox_docker, denken_vectors (Env). Wartet auf ff-Merge.
+
+2026-12-15 02:03 Commit 86ae54a auf main (ff); Vollsuite grün 120/3836
