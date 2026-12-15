@@ -216,7 +216,7 @@ my $P = sub { $state->{mon}{services}{prometheus} };
     unlike( ( $sh->('amtool alert query --alertmanager.url=http://localhost:9093') )[0], qr/db8/, 'aktiv: Alarm weg' );
     $sh->("amtool silence expire $S->{silences}[1]{id} --alertmanager.url=http://localhost:9093");
     is( $S->{silences}[1]{state}, 'expired', 'expire' );
-    like( ( $sh->('amtool silence query --alertmanager.url=http://localhost:9093') )[0], qr/instance=~db7\.\*/, 'query zeigt die wartende' );
+    like( ( $sh->('amtool silence query --alertmanager.url=http://localhost:9093') )[0], qr/instance=~"db7\.\*"/, 'query zeigt die wartende' );
 }
 
 done_testing;

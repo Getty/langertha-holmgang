@@ -169,6 +169,18 @@ Revision history for Langertha-Holmgang
     Connecting lines, exit status 4 and 8, -q silent, -O FILE left empty on
     failure, NAME.1 for an existing file; wget -S and --spider against
     Prometheus/Alertmanager are a simulation gap
+  - amtool in the Linux simulator prints alert query and silence query like
+    amtool 0.28.1: columns as wide as their content, the last one padded
+    too, alert query with a State column (active, suppressed) sorted by
+    start, silence query with quoted matchers sorted by end. alert query
+    needs --alertmanager.url and fails like amtool when no Alertmanager
+    answers; connection errors of alert and silence carry "amtool: error:",
+    the request and the address; silence add checks its arguments before it
+    connects; --start and --end fail with Go's time.Parse messages, an
+    empty one counts as not given; check-config counts the templates and
+    reports them, a template the simulation cannot vouch for is a
+    simulation gap; config routes with an argument is "unexpected ARG". A
+    silence request over https or to another host is a simulation gap
 
 0.002    2026-11-19 18:21:03Z
   - cpanfile declares the core modules the code loads but did not list:

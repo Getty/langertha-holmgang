@@ -42,6 +42,11 @@ C<routes>) must be listed under C<receivers>.
 B<promtool> C<check config|rules FILE…>, B<amtool> C<check-config FILE…> —
 output like the real tools (amtool: C<Checking 'FILE'  SUCCESS> or C<  FAILED: …> on one
 line, C<failed to validate N file(s)> at the end; a missing path fails before any check).
+check-config counts the entries under C<templates> (patterns relative to the configuration's
+directory) and, when there are any, reports C<  SUCCESS> for them: a pattern that matches
+nothing is fine, every file it matches must surely parse as a Go template (actions closed,
+blocks balanced, declared variables, Go's and Alertmanager's functions); anything else —
+a character class, a file without text, a template the simulation cannot vouch for — is a gap.
 What Alertmanager has loaded is kept per
 receiver under the service's C<_routes> (effective C<repeat_interval>,
 C<group_wait>, C<group_interval>, C<group_by>; subroutes inherit).
@@ -50,17 +55,28 @@ routes test [--verify.receivers=LIST] LABEL…> the receivers an alert reaches,
 from C<--config.file> or else the running configuration; a config that does
 not load is an C<amtool: error>.
 B<amtool silence add|query|expire> and C<amtool alert query> (with
-C<--alertmanager.url> or F</etc/amtool/config.yml>; comment required; times
-RFC 3339, C<--duration> as a Go duration, device clock in C<tz>, default
+C<--alertmanager.url> or F</etc/amtool/config.yml>, else C<required flag
+--alertmanager.url not provided>; comment required; times RFC 3339 read like Go's
+C<time.Parse>, with its error texts; an empty C<--start>/C<--end> counts as not given;
+C<--duration> as a Go duration, device clock in C<tz>, default
 C<+02:00>): silences live under the service's C<silences>, each entry with
 C<starts>/C<ends> (UTC), C<state> (pending|active|expired) and C<covers> — which
 of the named label sets from C<alert_targets> they match; C<alerts> names the
-firing alerts (C<alertname>, C<target>).
+firing alerts (C<alertname>, C<target>, optional C<summary> and C<since>, the start as
+C<2026-10-24 06:58:12 UTC>). silence add checks its arguments before it connects.
+The request goes to C<http://localhost|127.0.0.1|[::1]> with an optional port: a stopped
+or missing Alertmanager, or another port than 9093, is C<amtool: error: Get|Post|Delete
+"URL…": dial tcp ADDR: connect: connection refused> with the request amtool sends; another
+host, https or a path is a gap.
 B<amtool alert> [C<query>] and B<amtool silence> [C<query>] filter by matchers, the first
 argument standing for C<alertname=…> when it is none: an alert matches on its labels (the
 target's and C<alertname>, a missing one is empty), a silence only through a matcher of its
 own with the same name, operator and value. C<alert query> lists the active alerts, with
-C<-s>/C<--silenced> the silenced ones, with both flags both.
+C<-s>/C<--silenced> the silenced ones, with both flags both. Both print amtool's table:
+every column as wide as its widest cell plus two, the last one too; C<alert query> with
+C<Alertname>, C<Starts At>, C<Summary>, C<State> (C<active>, C<suppressed>) sorted by
+start, C<silence query> with C<ID>, C<Matchers> (C<name="value">), C<Ends At>,
+C<Created By>, C<Comment> sorted by end.
 B<amtool config> [C<show>] prints the configuration the running Alertmanager loaded (from
 C<running>, not the file) as Alertmanager 0.28 writes it, every default filled in; a key
 beyond C<global.resolve_timeout>, C<route> (C<receiver>, C<group_by>, C<match>,
@@ -75,7 +91,7 @@ next argument; short flags likewise per command, bundled (C<-as>) or with an att
 value (C<-d2h>). An unknown flag is C<amtool: error: unknown long flag '--x'> (C<unknown
 short flag '-x'>), a value flag without a value C<amtool: error: expected argument for
 flag '--x'>, an unknown command C<expected command but got "x">, an argument to C<config
-show> C<unexpected x>; an empty C<--alertmanager.url> is the default
+show> or C<config routes> [C<show>] C<unexpected x>; an empty C<--alertmanager.url> is the default
 C<http://localhost:9093>. A real flag the simulation does not evaluate (C<--output>,
 C<--within>, C<--inhibited>, C<--receiver> …) is a gap, as are C<alert add>,
 C<silence import|update>, C<cluster> and C<template>.
@@ -96,9 +112,15 @@ sub _file_text {
 
 sub _glob_files {
     my ( $dev, $pat ) = @_;
+    return grep { defined _file_text( $dev, $_ ) } _glob_paths( $dev, $pat );
+}
+
+# every path under files the pattern matches (* and ?), also those without a text
+sub _glob_paths {
+    my ( $dev, $pat ) = @_;
     ( my $re = quotemeta $pat ) =~ s/\\\*/[^\/]*/g;
     $re =~ s/\\\?/[^\/]/g;
-    return sort grep { /\A$re\z/ && defined _file_text( $dev, $_ ) } keys %{ $dev->{files} || {} };
+    return sort grep { /\A$re\z/ } keys %{ $dev->{files} || {} };
 }
 
 # YAML laden: ( daten ) oder ( undef, "yaml: line N: …" )
@@ -640,13 +662,68 @@ sub _tz_secs {
     return ( $sg eq '-' ? -1 : 1 ) * ( $h * 3600 + $m * 60 );
 }
 
-# RFC 3339 -> Epoche; undef wenn nicht lesbar
-sub _rfc3339 {
-    my ($t) = @_;
-    my ( $Y, $M, $D, $h, $m, $s, $z ) = ( $t // '' ) =~ /\A(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z|[+-]\d\d:\d\d)\z/ or return undef;
-    my $e = Time::Local::timegm( $s, $m, $h, $D, $M - 1, $Y );
-    if ( $z ne 'Z' ) { my ( $sg, $zh, $zm ) = $z =~ /([+-])(\d\d):(\d\d)/; $e -= ( $sg eq '-' ? -1 : 1 ) * ( $zh * 3600 + $zm * 60 ) }
-    return $e;
+# Go's time.Parse(time.RFC3339, VALUE), as amtool reads --start and --end: ( epoch ) or
+# ( undef, Go's error text ). Go takes a one-digit hour and a fraction after . or ,
+sub _go_rfc3339 {
+    my ($v) = @_;
+    my $q = _go_quote($v);
+    my $cannot = sub { return ( undef, "parsing time $q as \"2006-01-02T15:04:05Z07:00\": cannot parse " . _go_quote( $_[0] ) . qq{ as "$_[1]"} ) };
+    my $range  = sub { return ( undef, "parsing time $q: $_[0] out of range" ) };
+    my $s = $v;
+    my %t;
+    $s =~ s/\A(\d{4})// or return $cannot->( $s, '2006' );
+    $t{Y} = $1;
+    # separator, layout element, key, range name, lowest, highest
+    for my $el ( [ '-', '01', 'M', 'month', 1, 12 ], [ '-', '02', 'D' ], [ 'T', '15', 'h', 'hour', 0, 23 ], [ ':', '04', 'm', 'minute', 0, 59 ], [ ':', '05', 's', 'second', 0, 59 ] ) {
+        my ( $sep, $elem, $k, $name, $lo, $hi ) = @$el;
+        $s =~ s/\A\Q$sep\E// or return $cannot->( $s, $sep );
+        my $num = $elem eq '15' ? qr{\A(\d\d?)} : qr{\A(\d\d)};
+        $s =~ s/$num// or return $cannot->( $s, $elem );
+        $t{$k} = $1;
+        return $range->($name) if defined $name && ( $t{$k} < $lo || $t{$k} > $hi );
+    }
+    $s =~ s/\A[.,]\d+//;
+    my $off = 0;
+    unless ( $s =~ s/\AZ// ) {
+        return $cannot->( $s, 'Z07:00' ) if length $s < 6 || substr( $s, 3, 1 ) ne ':';
+        my ( $sign, $hh, $mm ) = ( substr( $s, 0, 1 ), substr( $s, 1, 2 ), substr( $s, 4, 2 ) );
+        my $hr = $hh =~ /\A\d\d\z/ ? $hh : undef;
+        my $mi = defined $hr && $mm =~ /\A\d\d\z/ ? $mm : undef;
+        # Go checks the hour, then the minute: the later one names the error
+        return $range->('time zone offset minute') if ( $mi // 0 ) > 60;
+        return $range->('time zone offset hour')   if ( $hr // 0 ) > 24;
+        return $cannot->( $s, 'Z07:00' ) unless defined $mi && $sign =~ /\A[+-]\z/;
+        $off = ( $sign eq '-' ? -1 : 1 ) * ( $hr * 3600 + $mi * 60 );
+        $s   = substr $s, 6;
+    }
+    return ( undef, "parsing time $q: extra text: " . _go_quote($s) ) if length $s;
+    my $days = $t{M} == 2 ? ( $t{Y} % 4 == 0 && $t{Y} % 100 != 0 || $t{Y} % 400 == 0 ? 29 : 28 ) : ( 31, 0, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 )[ $t{M} - 1 ];
+    return $range->('day') if $t{D} < 1 || $t{D} > $days;
+    return Time::Local::timegm( @t{qw( s m h D )}, $t{M} - 1, $t{Y} ) - $off;
+}
+
+# Go's quote in time errors: \" and \\, every byte of a control or non-ASCII character as \xNN
+sub _go_quote {
+    my ($s) = @_;
+    $s = Encode::encode( 'UTF-8', $s );
+    $s =~ s/(["\\])/\\$1/g;
+    $s =~ s/([^\x20-\x7f])/sprintf '\\x%02x', ord $1/ge;
+    return qq{"$s"};
+}
+
+# Go's url.QueryEscape and url.PathEscape
+sub _go_query_escape {
+    my ($s) = @_;
+    $s = Encode::encode( 'UTF-8', $s );
+    $s =~ s/([^A-Za-z0-9\-_.~ ])/sprintf '%%%02X', ord $1/ge;
+    return $s =~ tr/ /+/r;
+}
+
+sub _go_path_escape {
+    my ($s) = @_;
+    $s = Encode::encode( 'UTF-8', $s );
+    $s =~ s/([^A-Za-z0-9\-_.~\$&+:=@])/sprintf '%%%02X', ord $1/ge;
+    return $s;
 }
 
 sub _iso { my @t = gmtime $_[0]; return sprintf '%04d-%02d-%02dT%02d:%02d:%02dZ', $t[5] + 1900, $t[4] + 1, @t[ 3, 2, 1, 0 ] }
@@ -820,36 +897,188 @@ sub _am_filter {
     return \@f;
 }
 
+# The filter arguments as amtool sends them: the first one as alertname="…" when it is no matcher
+sub _am_filter_args {
+    my ($pos) = @_;
+    my @p = @$pos;
+    $p[0] = 'alertname=' . _am_quote( $p[0] ) if @p && !_am_matcher( $p[0] );
+    return @p;
+}
+
+sub _am_quote { my ($v) = @_; $v =~ s/(["\\])/\\$1/g; $v =~ s/\n/\\n/g; return qq{"$v"} }
+
+# amtool's request (METHOD, PATH) to the Alertmanager at URL: ( service ) when it answers,
+# ( undef, error ) when nothing listens there — a stopped or missing Alertmanager, another
+# port; () = gap: another host, https or a path, where the simulation does not know what answers
+sub _am_connect {
+    my ( $dev, $url, $method, $path ) = @_;
+    my ( $host, $port ) = $url =~ m{\Ahttp://(localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?/?\z} or return;
+    my $svc = _am_svc($dev);
+    return ($svc) if $svc && $svc->{active} && ( $port // 80 ) == 9093;
+    my $addr = ( $host eq '127.0.0.1' ? $host : '[::1]' ) . ':' . ( $port // 80 );
+    return ( undef, 'amtool: error: ' . $method . ' "' . ( $url =~ s{/\z}{}r ) . $path . '": dial tcp ' . $addr . ': connect: connection refused' );
+}
+
+# amtool's simple output: Go's tabwriter with a padding of 2, every column as wide as its widest
+# cell, the last one padded too
+sub _am_table {
+    my (@rows) = @_;
+    my @w = (0) x @{ $rows[0] };
+    for my $r (@rows) { $w[$_] < length $r->[$_] and $w[$_] = length $r->[$_] for 0 .. $#$r }
+    return join "\n", map { my $r = $_; join '', map { $r->[$_] . ' ' x ( $w[$_] + 2 - length $r->[$_] ) } 0 .. $#$r } @rows;
+}
+
+# The functions a template may call in Alertmanager 0.28: Go's own and Alertmanager's
+our %AM_TMPL_FUNC = map { $_ => 1 } qw( and call html index slice js len not or print printf println urlquery eq ge gt le lt ne
+    toUpper toLower title trimSpace join match safeHtml reReplaceAll stringSlice date tz since humanizeDuration nil true false );
+
+# check-config's verdict on the templates of the configuration at PATH: 1 when every pattern and
+# every file it matches surely parses; undef when the simulation cannot tell (a gap) — a relative
+# configuration path, a character class, a file without text or a template beyond _am_template_ok
+sub _am_templates_ok {
+    my ( $dev, $path, $list ) = @_;
+    my ($dir) = $path =~ m{\A(/.*)/} or return undef;
+    for my $p (@$list) {
+        return undef if !defined $p || ref $p || $p =~ /[\[\\]/ || $p =~ m{(?:\A|/)\.\.?(?:/|\z)};
+        for my $f ( _glob_paths( $dev, $p =~ m{\A/} ? $p : "$dir/$p" ) ) {
+            my $text = _file_text( $dev, $f ) // return undef;
+            return undef unless _am_template_ok($text);
+        }
+    }
+    return 1;
+}
+
+# Whether a Go template surely parses: every action closed and made of strings, numbers, fields,
+# declared variables and known functions; define, block, if, range, with, else and end balanced.
+# 0 for anything else: the simulation has neither Go's parser nor its messages.
+sub _am_template_ok {
+    my ($s) = @_;
+    my @open = ( { kind => '', vars => { '$' => 1 }, tmpl => 1 } );
+    while ( $s =~ s/\A.*?\{\{//s ) {
+        next if $s =~ s{\A(?:/\*.*?\*/|- /\*.*?\*/ -)\}\}}{}s;
+        return 0 if $s =~ m{\A-?\s*/\*};
+        $s =~ s/\A-(?=[ \t\r\n])//;
+        my @tok;
+        while (1) {
+            my $ws = $s =~ s/\A[ \t\r\n]+//;
+            last if $s =~ s/\A\}\}// || $ws && $s =~ s/\A-\}\}//;
+            if    ( $s =~ s/\A(?:"(?:[^"\\\n]|\\.)*"|`[^`]*`)//s ) { push @tok, ['str'] }
+            elsif ( $s =~ s/\A(?:'(?:[^'\\\n]|\\.)+'|-?\d+(?:\.\d+)?(?![\w.]))// ) { push @tok, ['lit'] }
+            elsif ( $s =~ s/\A(\$\w*)((?:\.\w+)*)// ) { push @tok, [ 'var', $1, length $2 ] }
+            elsif ( $s =~ s/\A(?:\.\w+)+// || $s =~ s/\A\.(?![\w.])// ) { push @tok, ['field'] }
+            elsif ( $s =~ s/\A(:=|=|\||\(|\)|,)// ) { push @tok, [$1] }
+            elsif ( $s =~ s/\A([A-Za-z_]\w*)// ) { push @tok, [ 'word', $1 ] }
+            else  { return 0 }
+        }
+        return 0 unless @tok;
+        my $w = $tok[0][0] eq 'word' ? $tok[0][1] : '';
+        my $w2 = @tok > 1 && $tok[1][0] eq 'word' ? $tok[1][1] : '';
+        my $top = $open[-1]{kind};
+        my ( $from, $need ) = ( 0, 1 );
+        if ( $w eq 'end' ) { return 0 if @tok > 1 || @open == 1; pop @open; next }
+        elsif ( $w eq 'else' ) {
+            next if @tok == 1 && $top =~ /\A(?:if|range|with)\z/;
+            return 0 unless $w2 && ( $w2 eq 'if' || $w2 eq 'with' ) && $top eq $w2;
+            $from = 2;
+        }
+        elsif ( $w eq 'if' || $w eq 'range' || $w eq 'with' ) { push @open, { kind => $w, vars => {} }; $from = 1 }
+        elsif ( $w eq 'define' || $w eq 'block' || $w eq 'template' ) {
+            return 0 unless @tok > 1 && $tok[1][0] eq 'str';
+            return 0 if $w eq 'define' && ( @tok > 2 || @open > 1 );
+            ( $from, $need ) = ( 2, $w eq 'block' );
+        }
+        elsif ( $w eq 'break' || $w eq 'continue' ) {
+            my $in_range;
+            for ( reverse @open ) { $in_range = 1, last if $_->{kind} eq 'range'; last if $_->{tmpl} }
+            return 0 unless $in_range && @tok == 1;
+            next;
+        }
+        my ( $ok, @decl ) = _am_tmpl_pipe( \@open, [ @tok[ $from .. $#tok ] ], $need, $w eq 'range' );
+        return 0 unless $ok;
+        push @open, { kind => $w, vars => { '$' => 1 }, tmpl => 1 } if $w eq 'define' || $w eq 'block';
+        $open[-1]{vars}{$_} = 1 for @decl;
+    }
+    return @open == 1 ? 1 : 0;
+}
+
+# A pipeline of a template action: ( 1, declared variables ) when it surely parses, () otherwise
+sub _am_tmpl_pipe {
+    my ( $open, $p, $need, $range ) = @_;
+    my $seen = sub {
+        for my $sc ( reverse @$open ) { return 1 if $sc->{vars}{ $_[0] }; return 0 if $sc->{tmpl} }
+        return 0;
+    };
+    my @p = @$p;
+    my @decl;
+    my ($i) = grep { $p[$_][0] eq ':=' || $p[$_][0] eq '=' } 0 .. $#p;
+    if ( defined $i ) {
+        my @lhs = splice @p, 0, $i + 1;
+        my $op  = ( pop @lhs )->[0];
+        # $x := …, or $i, $x := … on range
+        return unless @lhs == 1 || $range && $op eq ':=' && @lhs == 3 && $lhs[1][0] eq ',';
+        for my $v ( @lhs[ grep { $_ % 2 == 0 } 0 .. $#lhs ] ) {
+            return unless $v->[0] eq 'var' && !$v->[2];
+            return if $op eq '=' && !$seen->( $v->[1] );
+            push @decl, $v->[1] if $op eq ':=';
+        }
+    }
+    return ( 1, @decl ) unless @p || $need;
+    return unless @p && $p[0][0] ne '|' && $p[-1][0] ne '|';
+    my $depth = 0;
+    for my $j ( 0 .. $#p ) {
+        my $k = $p[$j][0];
+        return if $k eq 'var' && !$seen->( $p[$j][1] );
+        return if $k eq 'word' && !$AM_TMPL_FUNC{ $p[$j][1] };
+        return if $k eq ':=' || $k eq '=' || $k eq ',';
+        return if $k eq '|' && $p[ $j + 1 ][0] eq '|';
+        $depth += $k eq '(' ? 1 : $k eq ')' ? -1 : 0;
+        return if $depth < 0;
+    }
+    return if $depth;
+    return ( 1, @decl );
+}
+
 sub _amtool_silence {
     my ( $dev, $sub, $av, $opt ) = @_;
     my %opt = %$opt;
     my @pos = @$av;
     my $url = _am_url( $dev, \%opt );
     return ( 'amtool: error: required flag --alertmanager.url not provided', 0 ) unless defined $url;
-    my $svc = _am_svc($dev);
-    return ( qq{Post "$url/api/v2/silences": dial tcp: connect: connection refused}, 0 )
-        unless $svc && $svc->{active} && $url =~ m{\Ahttps?://(?:localhost|127\.0\.0\.1|\[::1\])?(?::9093)?/?\z};
+    my $gap = sub { push @GAPS, join( ' ', 'amtool silence', $sub, @$av ); return ( '', 0 ) };
     my $now = now_epoch($dev);
-    # no list is created here: a failed add or a query leaves the state as it is
-    my $sil = $svc->{silences} || [];
-    $_ = _am_silence_view( $svc, $_, $now ) for @$sil;
+    my ( $svc, $err, @m, $start, $end );
     if ( $sub eq 'add' ) {
+        # amtool's own checks, in its order, before it sends anything
         my ( $mf, $bad ) = _am_filter( \@pos );
         return ( qq{amtool: error: bad matcher format: $bad}, 0 ) unless $mf;
-        my @m = @$mf;
+        @m = @$mf;
         return ( 'amtool: error: no matchers specified', 0 ) unless @m;
-        return ( 'amtool: error: comment required by config', 0 ) unless defined $opt{comment} && length $opt{comment};
-        my $start = defined $opt{start} ? _rfc3339( $opt{start} ) : $now;
-        return ( qq{amtool: error: parsing time "$opt{start}" as "2006-01-02T15:04:05Z07:00": cannot parse}, 0 ) unless defined $start;
-        my $end;
-        if ( defined $opt{end} ) {
-            $end = _rfc3339( $opt{end} ) // return ( qq{amtool: error: parsing time "$opt{end}" as "2006-01-02T15:04:05Z07:00": cannot parse}, 0 );
-        }
+        # an empty --start or --end counts as not given
+        $start = $now;
+        if ( length( $opt{start} // '' ) ) { ( $start, $err ) = _go_rfc3339( $opt{start} ); return ( "amtool: error: $err", 0 ) if $err }
+        if ( length( $opt{end} // '' ) ) { ( $end, $err ) = _go_rfc3339( $opt{end} ); return ( "amtool: error: $err", 0 ) if $err }
         else {
             my $d = _godur( $opt{duration} // '1h' ) // return ( qq{amtool: error: time: invalid duration "$opt{duration}"}, 0 );
             $end = $start + $d;
         }
         return ( 'amtool: error: silence cannot start after it ends', 0 ) if $end <= $start;
+        return ( 'amtool: error: comment required by config', 0 ) unless defined $opt{comment} && length $opt{comment};
+        ( $svc, $err ) = _am_connect( $dev, $url, 'Post', '/api/v2/silences' ) or return $gap->();
+    }
+    elsif ( $sub eq 'query' ) {
+        my $filter = join '&', map { 'filter=' . _go_query_escape($_) } _am_filter_args( \@pos );
+        ( $svc, $err ) = _am_connect( $dev, $url, 'Get', '/api/v2/silences' . ( length $filter ? "?$filter" : '' ) ) or return $gap->();
+    }
+    elsif ( $sub eq 'expire' ) {
+        return ( 'amtool: error: no silence IDs specified', 0 ) unless @pos;
+        ( $svc, $err ) = _am_connect( $dev, $url, 'Delete', '/api/v2/silence/' . _go_path_escape( $pos[0] ) ) or return $gap->();
+    }
+    else { return $gap->() }
+    return ( $err, 0 ) unless $svc;
+    # no list is created here: a failed add or a query leaves the state as it is
+    my $sil = $svc->{silences} || [];
+    $_ = _am_silence_view( $svc, $_, $now ) for @$sil;
+    if ( $sub eq 'add' ) {
         return ( 'amtool: error: silence cannot end in the past', 0 ) if $end <= $now;
         my $id = sprintf '%08x-%04x-4%03x-a%03x-%012x', 0x5e1e0000 + @$sil, 0x2026, scalar @$sil, 0x124, $start;
         push @{ $svc->{silences} //= [] }, _am_silence_view( $svc, { id => $id, matchers => [ map {"$_->{name}$_->{op}$_->{value}"} @m ], comment => $opt{comment},
@@ -866,21 +1095,19 @@ sub _amtool_silence {
             !grep { my $m = $_; !grep { $_->{name} eq $m->{name} && $_->{op} eq $m->{op} && $_->{value} eq $m->{value} } @{ $s->{_matchers} } } @$filter
         } @l;
         return ( join( "\n", map { $_->{id} } @l ), 1 ) if $opt{quiet};
-        my $f = '%-37s %-40s %-24s %-10s %s';
-        return ( join( "\n", sprintf( $f, 'ID', 'Matchers', 'Ends At', 'Created By', 'Comment' ),
-            map { sprintf( $f, $_->{id}, join( ' ', @{ $_->{matchers} } ), $_->{ends} =~ s/T/ /r =~ s/Z\z/ UTC/r, $_->{author}, $_->{comment} ) } @l ), 1 );
+        # the table sorted by end, matchers as Alertmanager prints them
+        my @by_end = map { $l[$_] } sort { $l[$a]{_end} <=> $l[$b]{_end} || $a <=> $b } 0 .. $#l;
+        return ( _am_table( [ 'ID', 'Matchers', 'Ends At', 'Created By', 'Comment' ],
+            map { [ $_->{id}, join( ' ', map { $_->{name} . $_->{op} . _am_quote( $_->{value} ) } @{ $_->{_matchers} } ), $_->{ends} =~ s/T/ /r =~ s/Z\z/ UTC/r,
+                $_->{author}, $_->{comment} ] } @by_end ), 1 );
     }
-    if ( $sub eq 'expire' ) {
-        return ( 'amtool: error: no silence IDs specified', 0 ) unless @pos;
-        for my $id (@pos) {
-            my ($s) = grep { $_->{id} eq $id } @$sil or return ( qq{silence $id not found}, 0 );
-            $s->{_expired} = 1;
-            _am_silence_view( $svc, $s, $now );
-        }
-        return ( '', 1 );
+    # expire
+    for my $id (@pos) {
+        my ($s) = grep { $_->{id} eq $id } @$sil or return ( qq{silence $id not found}, 0 );
+        $s->{_expired} = 1;
+        _am_silence_view( $svc, $s, $now );
     }
-    push @GAPS, join( ' ', 'amtool silence', $sub, @$av );
-    return ( '', 0 );
+    return ( '', 1 );
 }
 
 # amtool config routes [show] | config routes test [--verify.receivers=LISTE] LABEL…: Baum bzw.
@@ -1679,8 +1906,8 @@ sub amtool {
     my ( $dev, $av ) = @_;
     my ( $cmd, $opt, $rest, $gap, $err ) = _amtool_args($av);
     return ( $err, 0 ) if defined $err;
-    # config show takes no arguments: a parse error, ahead of --version and --help
-    return ( "amtool: error: unexpected $rest->[0]", 0 ) if $cmd =~ /\Aconfig(?: show)?\z/ && @$rest;
+    # config show and config routes show take no arguments: a parse error, ahead of --version and --help
+    return ( "amtool: error: unexpected $rest->[0]", 0 ) if $cmd =~ /\Aconfig(?: show| routes(?: show)?)?\z/ && @$rest;
     return ( $AM_VERSION, 1 ) if $opt->{version};
     # the help of the command reached (--help, -h), of the one named (help CMD…), the top one bare
     if ( $opt->{help} || $cmd eq 'help' || !@$av ) {
@@ -1705,24 +1932,33 @@ sub amtool {
     }
     return _amtool_silence( $dev, $1 // 'query', $rest, $opt ) if $cmd =~ /\Asilence(?: (\w+))?\z/;
     if ( $cmd eq 'alert query' || $cmd eq 'alert' ) {
-        my $svc = _am_svc($dev) or return ( 'amtool: error: required flag --alertmanager.url not provided', 0 );
-        my ( $f, $bad ) = _am_filter($rest);
-        return ( "amtool: error: [GET /alerts][400] getAlertsBadRequest  bad matcher format: $bad", 0 ) unless $f;
+        my $url = _am_url( $dev, $opt ) // return ( 'amtool: error: required flag --alertmanager.url not provided', 0 );
         # without -a/-s amtool asks for the active alerts
         my ( $active, $silenced ) = ( $opt->{active}, $opt->{silenced} );
         $active = 1 unless $active || $silenced;
+        my $query = join '&', 'active=' . ( $active ? 'true' : 'false' ), ( map { 'filter=' . _go_query_escape($_) } _am_filter_args($rest) ),
+            'inhibited=false', 'silenced=' . ( $silenced ? 'true' : 'false' ), 'unprocessed=false';
+        my ( $svc, $err ) = _am_connect( $dev, $url, 'Get', "/api/v2/alerts?$query" ) or do { push @GAPS, join( ' ', 'amtool', @$av ); return ( '', 0 ) };
+        return ( $err, 0 ) unless $svc;
+        my ( $f, $bad ) = _am_filter($rest);
+        return ( "amtool: error: [GET /alerts][400] getAlertsBadRequest  bad matcher format: $bad", 0 ) unless $f;
         my $now = now_epoch($dev);
         my $sil = $svc->{silences} || [];
         $_ = _am_silence_view( $svc, $_, $now ) for @$sil;
         my $t = $svc->{alert_targets} || {};
+        my @alerts = @{ $svc->{alerts} || [] };
+        my $since = sub { $alerts[ $_[0] ]{since} // '2026-10-24 06:58:12 UTC' };
         my @rows;
-        for my $a ( @{ $svc->{alerts} || [] } ) {
-            my $lab = { %{ $t->{ $a->{target} // '' } || {} }, alertname => $a->{alertname} };
+        # sorted by start, as amtool prints them
+        for my $i ( sort { $since->($a) cmp $since->($b) || $a <=> $b } 0 .. $#alerts ) {
+            my $al  = $alerts[$i];
+            my $lab = { %{ $t->{ $al->{target} // '' } || {} }, alertname => $al->{alertname} };
             next unless _am_matches( $f, $lab );
-            next unless ( grep { $_->{state} eq 'active' && _am_matches( $_->{_matchers}, $lab ) } @$sil ) ? $silenced : $active;
-            push @rows, sprintf( '%-22s %-26s %s', $a->{alertname}, $a->{since} // '2026-10-24 06:58:12 UTC', $a->{summary} // '' );
+            my $suppressed = grep { $_->{state} eq 'active' && _am_matches( $_->{_matchers}, $lab ) } @$sil;
+            next unless $suppressed ? $silenced : $active;
+            push @rows, [ $al->{alertname}, $since->($i), $al->{summary} // '', $suppressed ? 'suppressed' : 'active' ];
         }
-        return ( join( "\n", sprintf( '%-22s %-26s %s', 'Alertname', 'Starts At', 'Summary' ), @rows ), 1 );
+        return ( _am_table( [ 'Alertname', 'Starts At', 'Summary', 'State' ], @rows ), 1 );
     }
     if ( $cmd ne 'check-config' ) { push @GAPS, join( ' ', 'amtool', @$av ); return ( '', 0 ) }
     my @files = @$rest;
@@ -1733,8 +1969,11 @@ sub amtool {
         my $e = check_alertmanager( $dev, $f );
         if (@$e) { push @out, "Checking '$f'  FAILED: $e->[0]", ''; $failed++; next }
         my ($d) = _yaml( _file_text( $dev, $f ) );
+        # the number of entries under templates, then whether their files parse
+        my $tp = $d->{templates} // [];
+        if ( ref $tp ne 'ARRAY' || @$tp && !_am_templates_ok( $dev, $f, $tp ) ) { push @GAPS, join( ' ', 'amtool', @$av ); return ( '', 0 ) }
         push @out, "Checking '$f'  SUCCESS", 'Found:', ' - global config', ' - route', ' - ' . scalar( @{ $d->{inhibit_rules} || [] } ) . ' inhibit rules',
-            ' - ' . scalar( @{ $d->{receivers} || [] } ) . ' receivers', ' - 0 templates', '';
+            ' - ' . scalar( @{ $d->{receivers} || [] } ) . ' receivers', ' - ' . @$tp . ' templates', ( @$tp ? '  SUCCESS' : () ), '';
     }
     push @out, "amtool: error: failed to validate $failed file(s)" if $failed;
     pop @out while @out && $out[-1] eq '';

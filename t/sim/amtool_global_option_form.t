@@ -48,7 +48,7 @@ for my $form (
 
     ok( $ok, "amtool alert query mit globaler URL $name gelingt" ) or diag $out;
     is( $gap, undef, "amtool alert query mit globaler URL $name ist keine Simulationslücke" );
-    like( $out, qr/^Alertname\s+Starts At\s+Summary\nDiskPressure\s+/,
+    like( $out, qr/^Alertname\s+Starts At\s+Summary\s+State\s+\nDiskPressure\s+/,
         "amtool alert query mit globaler URL $name gibt den Alert aus" );
 }
 
@@ -164,7 +164,7 @@ for my $bad (
 
     ( $out, $ok ) = run_command( $state, 'mon', q{amtool silence query --alertmanager.url ''} );
     ok( $ok, 'leerer getrennter Wert: silence query gelingt' ) or diag $out;
-    like( $out, qr/alertname=DiskPressure/, 'leerer getrennter Wert: zeigt die Silence' );
+    like( $out, qr/alertname="DiskPressure"/, 'leerer getrennter Wert: zeigt die Silence' );
 }
 {
     my $state = fresh();

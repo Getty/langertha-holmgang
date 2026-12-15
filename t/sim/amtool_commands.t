@@ -108,7 +108,7 @@ sub ids { my ($out) = @_; return [ map { (split)[0] } grep { !/\AID\s/ } split /
     my $after  = run_ok( clone($state), "amtool silence query --alertmanager.url=$url", 'silence query, URL dahinter' );
     my $before = run_ok( clone($state), "amtool --alertmanager.url=$url silence query", 'silence query, URL davor' );
     is( $before, $after, 'silence query: URL davor und dahinter geben dieselbe Tabelle' );
-    like( $before, qr/^ID\s.*\n\S+\s+alertname=DiskFull instance=db1:9100\s/, 'silence query: die Silence steht in der Tabelle' );
+    like( $before, qr/^ID\s.*\n\S+\s+alertname="DiskFull" instance="db1:9100"\s/, 'silence query: die Silence steht in der Tabelle' );
 }
 
 # --- --version ------------------------------------------------------------------
@@ -248,7 +248,7 @@ EOT
 }
 
 # --- alert und alert query: Matcher und Kurzflags --------------------------------
-sub alertnames { my ($out) = @_; return [ map { (split)[0] . ' ' . ( split /\s{2,}/ )[-1] } grep { !/\AAlertname\s/ } split /\n/, $out ] }
+sub alertnames { my ($out) = @_; return [ map { (split)[0] . ' ' . ( split /\s{2,}/ )[2] } grep { !/\AAlertname\s/ } split /\n/, $out ] }
 {
     my $state = fresh();
     run_ok( $state, "amtool silence add --alertmanager.url=$url -c c1 DiskFull instance=db1:9100", 'Silence für die Alert-Abfragen' );
