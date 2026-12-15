@@ -114,7 +114,10 @@ Revision history for Langertha-Holmgang
     and COMMAND COUNT as Redis 7.0.15 answers them; LPUSH/RPUSH/HSET write
     real lists and hashes; redis-cli -x, -r, -i and its real option table;
     redis-server /path/file.conf reports a broken file like Redis, and the
-    configuration parser knows every 7.0.15 directive
+    configuration parser knows every 7.0.15 directive; DEL counts a key
+    whose value is "0" or "" as deleted; every database (redis-cli -n N,
+    -u .../N) has its own store, so a key written in one is no longer read
+    in another
   - Kubernetes simulator: several names, kinds or -A print a List for
     json, yaml, jsonpath and custom-columns; --field-selector filters like
     the API (an unknown field is a gap); get --raw returns API JSON; config

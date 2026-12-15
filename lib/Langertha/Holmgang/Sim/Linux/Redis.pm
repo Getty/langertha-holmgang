@@ -37,18 +37,22 @@ C<redis.service>):
     fork_needs:   [ … ]                # like a service's needs; without them BGSAVE succeeds
     replica:  { host: 10.20.0.31, port: 6379, primary: db-a }   # replica of (device primary)
     stats:    { evicted_keys: 0, rejected_connections: 0 }
-    data:                              # the keys whose values are known, by type
+    data:                              # database 0: the keys whose values are known, by type
       greeting: hello                  #   string
       queue:    [ a, b, c ]            #   list
       user:1:   { name: alice }        #   hash (any other mapping)
       tags:     { set: [ x, y ] }      #   set
       board:    { zset: { alice: 10 } }  # sorted set (member: score)
+    data_dbs:                          # the other databases, keyed like keys
+      db1:      { session: abc }       #   same shape as data
 
-C<data> is the whole database when it holds as many keys as C<keys.db0>
-says (or the database is empty): then C<KEYS>, C<SCAN>, C<RANDOMKEY>,
-C<redis-cli --scan> and reads of missing keys answer from it. When the
-database holds more keys than C<data> knows, listing keys and reading a key
-C<data> does not know are a simulation gap.
+Each database has its own store: C<data> for database 0, C<data_dbs.dbN> for
+database N (C<redis-cli -n N>, C<-u redis://…/N>); what is written in one is
+not read in another. A store is the whole database when it holds as many keys
+as C<keys.dbN> says (or C<keys.dbN> is not given, or the database is empty):
+then C<KEYS>, C<SCAN>, C<RANDOMKEY>, C<redis-cli --scan> and reads of missing
+keys answer from it. When the database holds more keys than its store knows,
+listing keys and reading a key the store does not know are a simulation gap.
 
 Without C<running>, the file applies (with the defaults of Redis 7.0). A start
 or restart of the service rereads the file. On shutdown
@@ -67,7 +71,7 @@ C<BGSAVE>, C<SAVE>, C<LASTSAVE>, C<SLOWLOG GET [n]|LEN|RESET>, C<DEBUG SLEEP s> 
 C<slowlog-log-slower-than> on, an entry in the slowlog, at most C<slowlog-max-len>), C<ROLE>, C<REPLICAOF|SLAVEOF host port|NO
 ONE>, C<CLIENT LIST>, C<ACL WHOAMI>, C<SHUTDOWN> (stops the service),
 C<FLUSHALL>/C<FLUSHDB> (empties, counts C<flushed>), C<SET>/C<GET>/C<DEL>/C<INCR>/C<EXISTS>
-and C<LPUSH>/C<RPUSH>/C<HSET> on the store C<data> (writes refused with C<MISCONF> or C<OOM> like
+and C<LPUSH>/C<RPUSH>/C<HSET> on the store of the selected database (writes refused with C<MISCONF> or C<OOM> like
 Redis). Reads like Redis 7.0: C<KEYS pattern> and C<SCAN cursor [MATCH p] [COUNT n] [TYPE t]>
 (glob as Redis, case-sensitive; keys in sorted order, the cursor is the position in
 that order; MATCH and TYPE filter after fetching, as in Redis), C<RANDOMKEY> (only
@@ -353,7 +357,7 @@ sub service_event {
             my $diff = _keys_total($r) - do { my $n = 0; $n += $_ for values %{ $r->{saved} }; $n };
             $r->{lost} = ( $r->{lost} // 0 ) + ( $diff > 0 ? $diff : 1 ) if $verb eq 'restart' || $diff;
             $r->{keys} = { %{ $r->{saved} } };
-            delete $r->{data};    # ungesicherte Einzelwerte sind ebenso weg
+            delete @{$r}{qw( data data_dbs )};    # ungesicherte Einzelwerte sind ebenso weg
         }
         $r->{rdb_changes} = 0 if $r->{rdb_changes};
         $r->{rdb_ok} = JSON::MaybeXS::true() unless $r->{rdb_ok};
@@ -552,12 +556,21 @@ sub _type_of {
     return 'hash';
 }
 
+# Bestand der gewaehlten Datenbank: data fuer 0, data_dbs.dbN fuer die anderen;
+# $create legt ihn fuer einen Schreibzugriff an
+sub _data {
+    my ( $r, $o, $create ) = @_;
+    my $db = 'db' . ( $o->{db} // 0 );
+    return $create ? ( $r->{data} //= {} ) : ( $r->{data} || {} ) if $db eq 'db0';
+    return $create ? ( $r->{data_dbs}{$db} //= {} ) : ( ( $r->{data_dbs} || {} )->{$db} || {} );
+}
+
 # Kennt der Bestand die ganze Datenbank? Dann laesst sie sich aufzaehlen.
 sub _covers {
     my ( $r, $o ) = @_;
-    my $db = $o->{db} // 0;
-    my $have = keys %{ $r->{data} || {} };
-    my $n = exists( ( $r->{keys} || {} )->{"db$db"} ) ? $r->{keys}{"db$db"} : $db ? 0 : $have;
+    my $db = 'db' . ( $o->{db} // 0 );
+    my $have = keys %{ _data( $r, $o ) };
+    my $n = exists( ( $r->{keys} || {} )->{$db} ) ? $r->{keys}{$db} : $have;
     return $n == 0 ? 'empty' : $n == $have ? 'data' : undef;
 }
 
@@ -565,7 +578,7 @@ sub _keys_of {
     my ( $r, $o ) = @_;
     my $c = _covers( $r, $o ) // return undef;
     return [] if $c eq 'empty';
-    return [ sort keys %{ $r->{data} } ];
+    return [ sort keys %{ _data( $r, $o ) } ];
 }
 
 sub _int_text {
@@ -682,7 +695,7 @@ sub _read {
         return _gap( $cmd, @w ) if $sub =~ /\A(?:IDLETIME|FREQ|REFCOUNT|HELP)\z/;
         return _err("ERR unknown subcommand '$w[0]'. Try OBJECT HELP.") unless $sub eq 'ENCODING';
         return _err("ERR wrong number of arguments for 'object|encoding' command") unless @w == 2;
-        my $d = $r->{data} || {};
+        my $d = _data( $r, $o );
         return _gap( $cmd, @w ) unless exists $d->{ $w[1] } || _covers( $r, $o );
         return $out->( defined $d->{ $w[1] } ? [ bulk => _encoding( $d->{ $w[1] } ) ] : ['nil'] );
     }
@@ -724,7 +737,7 @@ sub _read {
         my $end  = $cur + $count < @$all ? $cur + $count : scalar @$all;
         my @page = @$all[ $cur .. $end - 1 ];
         @page = grep { $_ =~ $re } @page if $re;
-        @page = grep { _type_of( $r->{data}{$_} ) eq $type } @page if defined $type;
+        @page = grep { _type_of( _data( $r, $o )->{$_} ) eq $type } @page if defined $type;
         return $out->( [ arr => [ [ bulk => $end < @$all ? $end : 0 ], [ arr => [ map { [ bulk => $_ ] } @page ] ] ] ] );
     }
     # LRANGE/ZRANGE lesen die Grenzen vor dem Schluessel
@@ -737,7 +750,7 @@ sub _read {
         }
     }
     return $notint->() if ( $cmd eq 'LRANGE' || $cmd eq 'ZRANGE' ) && grep { !/\A-?\d+\z/ } @w[ 1, 2 ];
-    my $d = $r->{data} || {};
+    my $d = _data( $r, $o );
     my $v = $d->{ $w[0] };
     return _gap( $cmd, @w ) unless exists $d->{ $w[0] } || _covers( $r, $o );
     my $t = _type_of($v);
@@ -841,9 +854,10 @@ sub _command {
             return _err("OOM command not allowed when used memory > 'maxmemory'.");
         }
         my $db = 'db' . ( $o->{db} // 0 );
-        my $d = $r->{data} //= {};
+        my $d = _data( $r, $o, 1 );
         if ( $cmd eq 'DEL' ) {
-            my $n = grep { delete $d->{$_} } @w;
+            # vorhanden zaehlt, nicht der Wert ("0" und "" sind Schluessel wie andere)
+            my $n = grep { exists $d->{$_} && ( delete $d->{$_}, 1 ) } @w;
             $r->{keys}{$db}-- , $r->{deleted}++ for 1 .. $n;
             return ( ( $raw ? '' : '(integer) ' ) . $n, 1 );
         }
@@ -877,7 +891,7 @@ sub _command {
         return ( $cmd eq 'INCR' ? ( $raw ? '' : '(integer) ' ) . $d->{ $w[0] } : 'OK', 1 );
     }
     if ( $cmd =~ /\A(?:GET|EXISTS|TTL|TYPE)\z/ ) {
-        my $v = ( $r->{data} || {} )->{ $w[0] // '' };
+        my $v = _data( $r, $o )->{ $w[0] // '' };
         return ( ( $raw ? '' : '(integer) ' ) . ( defined $v ? 1 : 0 ), 1 ) if $cmd eq 'EXISTS';
         return ( ( $raw ? '' : '(integer) ' ) . ( defined $v ? -1 : -2 ), 1 ) if $cmd eq 'TTL';
         return ( _type_of($v), 1 ) if $cmd eq 'TYPE';
