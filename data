@@ -1,0 +1,22 @@
+---
+claimed_at: 2026-12-15T04:31:04Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T04:31:04Z
+created: 2026-12-01T18:25:20Z
+id: 89
+priority: low
+started: 2026-12-15T04:11:16Z
+status: done
+tags:
+- docs
+title: Name context_window among the variant settings in CONTEXT.md and holmgang-core
+  skill
+updated: 2026-12-15T04:31:04Z
+---
+
+CONTEXT.md Variant row and the holmgang-core SKILL list the retry settings but not the mock-only context_window (k80). bin/holmgang POD and ADRs 0005/0009 cover it.
+
+2026-12-15 04:23 Commit 43dbbd3 (Skill holmgang-core und CONTEXT.md); Vollsuite auf 43dbbd3 grün: Files=131, Tests=4401, PASS. Wartet auf ff-Merge.
+
+2026-12-15 04:30 Commit 43dbbd3 auf main (ff); Vollsuite grün 131/4401
