@@ -1,0 +1,24 @@
+---
+claimed_at: 2026-12-15T01:04:14Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T01:04:14Z
+created: 2026-12-03T07:34:17Z
+id: 101
+priority: high
+started: 2026-12-15T00:25:43Z
+status: done
+tags:
+- wish
+- bug
+title: 'Linux simulator: read-only and dry-run commands must not change the state'
+updated: 2026-12-15T01:04:14Z
+---
+
+Two correctness issues met while writing cases: (1) a listing command of the service manager creates an empty services key on a device that had none, so a rule that nothing else changed fails although the model only read. (2) A backup tool's prune with a dry-run flag actually frees the space; the real prune afterwards reports nothing to do, and a rule on freed space passes without a real prune. Also: the dry run of a sync tool should take the target state into account (after a sync it still lists all files), and diff -r with --exclude/-x is misread.
+
+2026-12-15 00:39 sim-worker: Ursachen gefunden. (1) systemctl/ip route/readlink -f/diff -r/ssh-keygen -l legen per //= bzw. Autovivification leere Schluessel (services, routes, files) an. Allgemeiner Fix in Sim::Linux::run: ein waehrend der Zeile neu angelegter, leerer Top-Level-Schluessel eines Geraets (alle Geraete des Zustands) faellt danach wieder weg; vorhandene bleiben. Verschachtelt per Instrumentierung aller t/sim-Laeufe gesucht: Postgres liest settings mit Autoviv (max_connections, SHOW, current_setting, max_slot_wal_keep_size) -> lesend ohne Anlegen. (2) restic prune --dry-run/-n rief _prune ohne Rueckfrage -> jetzt Statistik ohne done, nichts frei (gegen restic 0.14 im Container belegt). (3) rsync -v/-n mit Schnellpruefung (Groesse+mtime, -c Inhalt, -I nie), -t erhaelt mtime (rsync 3.3 belegt). (4) diff: Optionen mit Wert (-x/-X/--exclude/--exclude-from u.a.) werden nicht mehr als Operanden gelesen, Ausschluss auf den Namen jedes Eintrags, Kopf wiederholt die Optionen wie GNU diff 3.8 (belegt). Tests: t/sim/linux_read_no_state.t.
+
+2026-12-15 00:50 sim-worker: gruen. prove -lr t/sim (58 Dateien) gruen bis auf eine falsche Behauptung in t/sim/linux_server.t: 'diff ohne -r' erwartete den Kopf 'diff -r a/f b/f'; GNU diff 3.8 schreibt ohne -r 'diff a/f b/f' (im Container belegt) -> Behauptung korrigiert. Rot belegt: neuer Test gegen unveraenderten main-Code, alle 5 Teiltests rot. Auch gefunden (nicht im Umfang, nicht geaendert): (a) rsync -n ohne -v listet im Simulator, echtes rsync schweigt ohne -v; Verzeichnisse (sub/) listet der Simulator nie. (b) restic forget --dry-run: es fehlt 'Would have removed the following snapshots:' und mit --prune die Probe-Statistik. (c) diff ohne -r: 'Common subdirectories: a/x and b/x' bzw. 'Only in' fuer Verzeichnisse fehlen. (d) Docker/Nginx ensure leiten Zustand beim ersten Befehl ab, auch bei einem Lesebefehl (docker ps, ps aux ueber die Webwelt) - gewollt, aber eine Zustandsaenderung beim Lesen. (e) Tiefere Autovivification beim Lesen bliebe nur mit 'no autovivification' (CPAN-Abhaengigkeit) allgemein loesbar - Entscheidung fuer Hauptagent.
+
+2026-12-15 01:04 Commit 23b8f60 auf main
