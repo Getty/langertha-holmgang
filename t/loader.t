@@ -317,4 +317,49 @@ refused( $CASE, qr/threshold\.runs/, qr/unknown key/, 'threshold: unknown key',
   refused( $CASE, qr/: solution\z/, qr/replay differs/, 'a failing mock run keeps the case from loading', loader => $L );
 }
 
+# --- a digest per case (k98) --------------------------------------------------
+# Claim: each case has its own digest, built like the suite digest from the
+# case's file name, bytes, generated texts and images, plus what of the head
+# reaches the case (defaults, tools). Another case or a head field the model
+# never sees leaves it alone; the suite digest is the one it always was.
+{
+  my $c2 = $CASE =~ s/^id: c1$/id: c2/mr;
+  my @roots;    # each load in a directory of its own, kept until the end
+  my $load = sub {
+    my ( %o ) = @_;
+    push @roots, Path::Tiny->tempdir;
+    my $dir = suite_dir( id => 'per-case', root => $roots[-1], cases => { 'c1.yaml' => $CASE, 'c2.yaml' => $c2, %{ $o{cases} || {} } },
+      ( $o{head} ? ( head => $o{head} ) : () ) );
+    return ( loader()->load($dir), $dir );
+  };
+  my ( $s, $dir ) = $load->();
+  is_deeply( [ sort keys %{ $s->case_digests } ], [qw( c1 c2 )], 'one digest per case, by case id' );
+  like( $s->case_digests->{$_}, qr/\A[0-9a-f]{64}\z/, '... '.$_.': SHA-256 hex' ) for qw( c1 c2 );
+  isnt( $s->case_digests->{c1}, $s->case_digests->{c2}, '... another file, another digest' );
+  isnt( $s->case_digests->{c1}, $s->digest, '... not the suite digest' );
+  is_deeply( loader()->load($dir)->case_digests, $s->case_digests, 'stable across loads' );
+
+  # the suite digest is untouched by the case digests (resume compares it with older reports)
+  my $sha = Digest::SHA->new(256);
+  $sha->add( "suite.yaml\0", Path::Tiny::path( $dir, 'suite.yaml' )->slurp_raw, "\0" );
+  $sha->add( "cases/$_.yaml\0", Path::Tiny::path( $dir, 'cases', "$_.yaml" )->slurp_raw, "\0" ) for qw( c1 c2 );
+  is( $s->digest, $sha->hexdigest, 'the suite digest keeps its formula' );
+
+  my ( $other ) = $load->( cases => { 'c2.yaml' => $c2 =~ s/Cool the room/Cool it/r } );
+  isnt( $other->digest, $s->digest, 'c2 changed: the suite digest changes' );
+  is( $other->case_digests->{c1}, $s->case_digests->{c1}, '... c1 keeps its digest' );
+  isnt( $other->case_digests->{c2}, $s->case_digests->{c2}, '... c2 has another' );
+
+  my ( $bumped ) = $load->( head => $HEAD =~ s/^version: 1$/version: 2/mr =~ s/^title: Fan$/title: Fan, again/mr );
+  isnt( $bumped->digest, $s->digest, 'a new version and title: the suite digest changes' );
+  is_deeply( $bumped->case_digests, $s->case_digests, '... no case digest does: the model sees neither' );
+
+  my ( $tool ) = $load->( head => $HEAD =~ s/Sets the fan level\./Sets the fan speed./r );
+  isnt( $tool->case_digests->{$_}, $s->case_digests->{$_}, 'another tool description: '.$_.' has another digest' ) for qw( c1 c2 );
+  my ( $sys ) = $load->( head => $HEAD."defaults: { system: Be brief. }\n" );
+  isnt( $sys->case_digests->{$_}, $s->case_digests->{$_}, 'a default system prompt: '.$_.' has another digest' ) for qw( c1 c2 );
+  my ( $same ) = $load->( head => $HEAD."defaults: {}\n" );
+  is_deeply( $same->case_digests, $s->case_digests, 'defaults: {} is no defaults' );
+}
+
 done_testing;

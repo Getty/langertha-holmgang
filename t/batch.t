@@ -283,6 +283,31 @@ subtest 'resume: an interrupted run continues and skips what has a result' => su
   like( $refuse->( targets => [ { %target, target => { label => 'other' } } ] ), qr/does not cover/, 'another target' );
 };
 
+subtest 'the report carries each case digest; a report without them resumes (k98)' => sub {
+  my %target = ( target => { label => 'mock', engine => 'Virtual' },
+    engine => sub { Langertha::Holmgang::Runner->mock_engine( $_[0], 'solution' ) } );
+  my $report = Langertha::Holmgang::Batch->new( suites => [$s2], targets => [ \%target ] )->run;
+  my $run = $report->runs->[0];
+  is_deeply( { map { $_->{case_id} => $_->{digest} } @{ $run->{cases} } }, $s2->case_digests,
+    'every case with the digest the loader gave it' );
+  is( $run->{suite}{digest}, $s2->digest, '... next to the suite digest' );
+
+  # an older report, written before the field came: read, resumed, the digests filled in
+  my $doc = JSON::MaybeXS->new( utf8 => 1, canonical => 1 )->decode( $report->to_json );
+  for my $c ( @{ $doc->{runs}[0]{cases} } ) {
+    delete $c->{digest};
+    $c->{repetitions} = [] if $c->{case_id} eq 'c2';
+  }
+  my $old = Langertha::Holmgang::Report->from_json( JSON::MaybeXS->new( utf8 => 1, canonical => 1 )->encode($doc) );
+  is( $old->runs->[0]{cases}[0]{digest}, undef, 'the older report reads the case digest as null' );
+  my @played;
+  my $again = Langertha::Holmgang::Batch->new( suites => [$s2], targets => [ \%target ], resume => $old,
+    on_event => sub { push @played, $_[0]{case}->id if $_[0]{type} eq 'result' } )->run;
+  is_deeply( \@played, ['c2'], '... resumes: only the case without a result is played' );
+  is_deeply( { map { $_->{case_id} => $_->{digest} } @{ $again->runs->[0]{cases} } }, $s2->case_digests,
+    '... and the resumed report has every case digest' );
+};
+
 # an engine whose tool results break like a program error, with its key, a
 # host path and a Perl location in the text
 {

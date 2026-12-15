@@ -159,6 +159,8 @@ my $yaml = eval { $loader->load($out) };
 ok( $yaml, 'the export loads as format 2 (structure, lint, mock runs)' ) or diag $@;
 BAIL_OUT('the export does not load') unless $yaml;
 is( $yaml->digest, $dsl->digest, 'the same digest: a suite and its export are the same suite' );
+is_deeply( $yaml->case_digests, $dsl->case_digests, '... and the same digest per case (k98)' );
+is( scalar keys %{ $dsl->case_digests }, scalar @{ $dsl->cases }, '... one for each case' );
 
 is_deeply( { map { $_ => $yaml->$_ } qw( id version title description license source topic threshold repeat defaults tools ) },
   { map { $_ => $dsl->$_ } qw( id version title description license source topic threshold repeat defaults tools ) },

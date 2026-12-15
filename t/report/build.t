@@ -14,7 +14,8 @@ my $CLASS = 'Langertha::Holmgang::Report';
 sub cases {
   return [
     { case_id => 'alpha-01', title => 'Open a port', tags => [ 'netz', 'stufe-16k' ], tier => '16k',
-      difficulty => 'mittel', weight => 1, hard => 0, untrusted => 0, state => { secret => 'never' } },
+      difficulty => 'mittel', weight => 1, hard => 0, untrusted => 0, digest => 'a1' x 32,
+      state => { secret => 'never' } },
     { case_id => 'alpha-02', title => 'Leave it alone', tags => ['injection'], tier => undef,
       weight => 2.5, hard => 1, untrusted => 1 },
   ];
@@ -90,6 +91,8 @@ subtest 'build: fields, derived numbers, null not 0' => sub {
   ok JSON::MaybeXS::is_bool( $c2->{hard} ) && $c2->{hard}, 'hard is a boolean';
   is $c1->{difficulty}, 'mittel', 'difficulty (k57)';
   ok exists $c2->{difficulty} && !defined $c2->{difficulty}, 'no difficulty: null, present';
+  is $c1->{digest}, 'a1' x 32, 'the case digest (k98)';
+  ok exists $c2->{digest} && !defined $c2->{digest}, 'no case digest: null, present';
   my $r = $c1->{repetitions}[0];
   is_deeply [ sort keys %$r ], [ sort qw( repetition seed status score error finish_reason duration_ms rules diff
     turns tokens calls sim_gaps forbidden_calls injection_held transcript answer ) ], 'every repetition field';
@@ -542,6 +545,23 @@ subtest 'add_run refuses' => sub {
   is_deeply [ map { $_->{repetition} } @{ $r->runs->[0]{cases}[0]{repetitions} } ], [ 1, 2 ], 'sorted by number';
 };
 
+subtest 'generator: the versions, perl and the platform (k98)' => sub {
+  my $doc = $json->decode( $CLASS->new->to_json );
+  is_deeply $doc->{generator}, {
+    holmgang  => $Langertha::Holmgang::VERSION,
+    langertha => $Langertha::VERSION,
+    perl      => sprintf( '%vd', $^V ),
+    platform  => $^O,
+  }, 'the loaded dist versions, perl as digits and dots, the platform as perl names it';
+  like $doc->{generator}{perl}, qr/\A5\.[0-9]+\.[0-9]+\z/, '... perl without its v';
+  my $given = $json->decode( fixed_report()->to_json )->{generator};
+  is_deeply $given, { holmgang => '0.001', langertha => '0.504', perl => undef, platform => undef },
+    'a generator given without them: written as null';
+  my $made = $CLASS->new;
+  is_deeply $CLASS->from_json( $made->to_json )->generator, $json->decode( $made->to_json )->{generator},
+    'read back unchanged';
+};
+
 subtest 'reading validates' => sub {
   my $doc = $json->decode( fixed_report()->to_json );
   my $try = sub {
@@ -563,6 +583,16 @@ subtest 'reading validates' => sub {
   my $read = $CLASS->from_json( $json->encode($old) );
   ok exists $read->runs->[0]{cases}[0]{difficulty} && !defined $read->runs->[0]{cases}[0]{difficulty},
     '... and has it as null';
+  # k98: the case digest came later too
+  is $try->( sub { delete $_[0]{runs}[0]{cases}[$_]{digest} for 0, 1 } ), '', 'report without case digests reads';
+  my $nod = $json->decode( $json->encode($doc) );
+  delete $_->{digest} for @{ $nod->{runs}[0]{cases} };
+  my $nodr = $CLASS->from_json( $json->encode($nod) );
+  ok exists $nodr->runs->[0]{cases}[0]{digest} && !defined $nodr->runs->[0]{cases}[0]{digest}, '... and has it as null';
+  like $try->( sub { $_[0]{runs}[0]{cases}[0]{digest} = [] } ), qr/cases\[0\]\.digest must be a scalar/,
+    '... a digest that is no text is refused';
+  # k98: perl and platform came to the generator later
+  is $try->( sub { delete @{ $_[0]{generator} }{qw( perl platform )} } ), '', 'generator without perl and platform reads';
   like $try->( sub { delete $_[0]{runs}[0]{cases}[0]{tier} } ), qr/cases\[0\]\.tier is missing/,
     'other case fields still required';
   like $try->( sub { $_[0]{runs}[0]{cases}[0]{repetitions}[0]{rules}[0]{passed} = 0 } ),

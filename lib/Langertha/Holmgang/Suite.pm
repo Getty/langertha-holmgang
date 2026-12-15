@@ -14,6 +14,7 @@ our $VERSION = '0.003';
   $suite->topic;       # 'sonstiges' without one
   $suite->cases;       # [ Langertha::Holmgang::Case, … ] in file-name order
   $suite->digest;      # sha256 over the files and the generated texts
+  $suite->case_digests; # { c1 => sha256, … }, one per case
   $suite->case('c1');  # one case by id
 
 =description
@@ -75,6 +76,22 @@ How often a run repeats the suite by default (1..100), or C<undef>.
 
 SHA-256 (hex) over the file names and bytes of F<suite.yaml> and every case
 file, plus the generated texts — the C<suite.digest> of a report.
+
+=cut
+
+has case_digests => ( is => 'ro', default => sub { {} } );
+
+=attr case_digests
+
+  $suite->case_digests->{c1};   # sha256 hex of case c1
+
+The digest of each case by its id, set by the loader (k98) — the C<digest> of
+a case in a report. Each is SHA-256 over the case's share of L</digest> (its
+file name and bytes, its generated texts and images, in the same order) after
+what of F<suite.yaml> reaches the case: its C<defaults> and C<tools>, without
+hash order (L<Langertha::Holmgang::Loader/load>). Another case or another head
+field the model never sees (C<version>, C<title>, C<threshold> …) leaves it
+alone. Empty for a suite not built by the loader.
 
 =cut
 

@@ -146,6 +146,8 @@ subtest 'digest' => sub {
   my $c = loader()->load( image_suite( id => 'img-a', root => $roots[2] ) );
   isnt( $a->digest, $b->digest, 'another image under the same name: another digest' );
   is( $a->digest, $c->digest, 'the same image: the same digest' );
+  isnt( $a->case_digests->{c1}, $b->case_digests->{c1}, '... and the case digest takes the image too (k98)' );
+  is( $a->case_digests->{c1}, $c->case_digests->{c1}, '... the same image, the same case digest' );
   my $idir = image_suite( id => 'img-b', root => $roots[3] );
   my $isha = Digest::SHA->new(256);
   $isha->add( "suite.yaml\0", path( $idir, 'suite.yaml' )->slurp_raw, "\0" );

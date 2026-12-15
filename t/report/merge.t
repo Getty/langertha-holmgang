@@ -83,6 +83,22 @@ subtest 'a report without difficulty merges with one that has it (k57)' => sub {
   is $old->runs->[0]{cases}[0]{difficulty}, undef, 'the inputs stay as they were';
 };
 
+subtest 'a report without case digests merges with one that has them (k98)' => sub {
+  my $old = report( results => [ [ 'c-1', 1, 'passed' ] ] );
+  my $new = report( results => [ [ 'c-1', 2, 'failed' ] ] );
+  $new->runs->[0]{cases}[0]{digest} = 'c1' x 32;
+  for my $pair ( [ $old, $new ], [ $new, $old ] ) {
+    my $m = eval { $CLASS->merge(@$pair) };
+    ok $m, 'merges' or diag $@;
+    is $m && $m->runs->[0]{cases}[0]{digest}, 'c1' x 32, '... the known case digest holds';
+  }
+  is $old->runs->[0]{cases}[0]{digest}, undef, 'the inputs stay as they were';
+  my $other = report( results => [ [ 'c-1', 3, 'passed' ] ] );
+  $other->runs->[0]{cases}[0]{digest} = 'c2' x 32;
+  ok !eval { $CLASS->merge( $new, $other ); 1 }, 'two different case digests differ';
+  like $@, qr/case c-1 of suite demo-suite differs/, '... as case meta';
+};
+
 subtest 'a report without the final answer merges with one that has it (k90)' => sub {
   my $new = report( results => [ [ 'c-1', 1, 'failed' ], [ 'c-1', 2, 'passed' ] ] );
   $_->{answer} = 'All done.' for @{ $new->runs->[0]{cases}[0]{repetitions} };

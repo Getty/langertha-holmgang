@@ -630,7 +630,8 @@ sub report {
       repeat  => $run->{repeat},
       status  => $status // 'aborted',
       error   => defined $status ? $error : 'unfinished: the batch was still running when this report was written',
-      cases   => [ map { $_->report_meta } @{ $suite->cases } ],
+      # the case's own digest comes from the loader, beside the suite's (k98)
+      cases   => [ map { { %{ $_->report_meta }, digest => $suite->case_digests->{ $_->id } } } @{ $suite->cases } ],
       results => [ map {
         my $c = $_;
         map { $run->{results}{ $c->id }{$_} // () } 1 .. $run->{repeat};
@@ -652,7 +653,10 @@ played so far. Callable at any time, so a caller can write a checkpoint after
 each result: a run still in play is C<aborted> there with the error
 C<unfinished: ...>, which a later L</resume> continues. After L</run> it is
 the final report, with C<finished_at>; with L</resume> its C<started_at> is
-the earlier report's.
+the earlier report's. Each case carries its own C<digest>
+(L<Langertha::Holmgang::Suite/case_digests>, k98), taken from the suite as
+loaded now — also for results a resume took over, whose suite has the same
+digest and so the same cases.
 
 =cut
 

@@ -198,6 +198,12 @@ Revision history for Langertha-Holmgang
     redacted.calls (path, kind, sha256, bytes); the run keeps its results.
     A tool argument named like a provider image field is no longer refused,
     in the arguments and in a kept transcript.
+  - Every case in a report carries its own digest (cases[].digest): the
+    case's share of the suite digest plus the suite's defaults and tools,
+    so a changed case shows even when another case changed the suite
+    digest. Optional: older reports read it as null and merge with newer
+    ones
+  - The report's generator names the perl version and the platform
 
 0.002    2026-11-19 18:21:03Z
   - cpanfile declares the core modules the code loads but did not list:

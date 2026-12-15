@@ -37,6 +37,10 @@ sub only_run { my ( $file ) = @_; my $r = Langertha::Holmgang::Report->read($fil
   is( $run->{repeat}, 2, '... repeat as asked' );
   is( $run->{status}, 'complete', '... complete' );
   is_deeply( [ map { $_->{status} } @{ $run->{cases}[0]{repetitions} } ], [qw( passed passed )], '... both repetitions passed' );
+  like( $run->{cases}[0]{digest}, qr/\A[0-9a-f]{64}\z/, '... the case with its digest (k98)' );
+  my $gen = Langertha::Holmgang::Report->read("$file")->generator;
+  is( $gen->{perl}, sprintf( '%vd', $^V ), '... the generator names perl' );
+  is( $gen->{platform}, $^O, '... and the platform' );
 }
 
 {

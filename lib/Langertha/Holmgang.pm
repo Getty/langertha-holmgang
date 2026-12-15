@@ -559,7 +559,8 @@ and the images -- so its cases can be read and compared without Perl
 (L<Langertha::Holmgang::Loader/export>). Texts read by C<file> are inline,
 C<haystack> specs stay C<generate> specs, generated cases are plain cases. The
 export loads into the same suite, and a DSL suite's digest I<is> the digest of
-its export: a run of the one is a run of the other.
+its export, as each case's digest is (k98): a run of the one is a run of the
+other.
 
 =head2 Two kinds of keywords
 

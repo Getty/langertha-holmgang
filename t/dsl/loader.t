@@ -219,6 +219,18 @@ sub refused {
       '-e', 'print Langertha::Holmgang::Loader->new->load($ARGV[0])->digest', $dir ) )[1];
   }
   is_deeply( \@digests, [ ( $s->digest ) x 3 ], 'the same digest in three processes with different hash seeds' );
+
+  # k98: the case digests too -- the head's tools and defaults go in without their hash order
+  my $cd = $s->case_digests;
+  my $want = join ' ', map { $_.'='.$cd->{$_} } sort keys %$cd;
+  my @per_case;
+  for my $hs ( 0, 1, 12345 ) {
+    push @per_case, ( seeded_perl_child( $hs, '-I'.$lib, '-MLangertha::Holmgang::Loader', '-e',
+      'my $d = Langertha::Holmgang::Loader->new->load($ARGV[0])->case_digests; print join " ", map { $_."=".$d->{$_} } sort keys %$d',
+      $dir ) )[1];
+  }
+  ok( scalar keys %$cd, 'a DSL suite has case digests' );
+  is_deeply( \@per_case, [ ($want) x 3 ], '... the same in three processes with different hash seeds' );
 }
 
 done_testing;

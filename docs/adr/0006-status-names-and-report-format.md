@@ -204,3 +204,17 @@ argument named `image_url` is redacted like any other text. The `path` segments 
 `redacted.transcript` and `redacted.calls` are list positions and keys and are not tested as
 texts, as keys anywhere in the report are not. A new optional field, so `holmgang_report`
 stays 1.
+
+**Amendment 2026-12-15 (k98).** Chosen by the worker, including what the case digest covers.
+`<case>` gains `"digest"`: SHA-256 hex over the suite's `defaults` and `tools` (canonical
+JSON, every value as text) followed by exactly the case's share of `suite.digest` (file name
+and bytes, generated texts, images, in that order); `null` when unknown. A head field the
+model never sees (`version`, `title`, `threshold`) does not change it, and another case never
+does; a changed tool description or system prompt does. Simulator and generator code is not
+covered: the distribution versions in `generator` stand for it. `generator` gains `"perl"`
+(`$^V` as digits and dots) and `"platform"` (`$^O`); no commit is read, the distribution
+versions are the state. All three are optional on read: reports written before them read them
+as `null`, and `Report::merge` takes a `null` case digest as the other side's. `suite.digest`
+is unchanged, so resume needs no case check: a changed case always changes it. `seed` stays
+`null` from `::Batch`, which passes none (k13 amendment). A new optional field, so
+`holmgang_report` stays 1.

@@ -37,6 +37,9 @@ my %SPEC = (
   generator => { type => 'object', fields => {
     holmgang  => 'str',
     langertha => 'str',
+    # the perl and the platform that wrote the report (k98)
+    perl      => { type => 'str', optional => 1 },
+    platform  => { type => 'str', optional => 1 },
     sandbox   => { type => 'str', optional => 1, omit => 1 },
   } },
   run => { type => 'object', fields => {
@@ -70,6 +73,8 @@ my %SPEC = (
     tags        => { type => 'array', of => 'str' },
     tier        => 'str',
     difficulty  => { type => 'str', optional => 1 },
+    # the case's own digest, Suite::case_digests (k98)
+    digest      => { type => 'str', optional => 1 },
     scenario    => { type => 'str', optional => 1, omit => 1 },
     weight      => { type => 'num', min => 0 },
     hard        => 'bool',
@@ -183,13 +188,18 @@ sub _build_generator {
   return {
     holmgang  => $Langertha::Holmgang::VERSION,
     langertha => $Langertha::VERSION,
+    perl      => sprintf( '%vd', $^V ),
+    platform  => $^O,
   };
 }
 
 =attr generator
 
-C<< { holmgang => $version, langertha => $version } >>, the versions that wrote
-the report. Defaults to the loaded ones. Volatile.
+C<< { holmgang => $version, langertha => $version, perl => '5.40.1', platform => 'linux' } >>,
+what wrote the report: the distribution versions, perl's version (C<$^V> as
+digits and dots) and the platform as perl names it (C<$^O>). Defaults to the
+loaded ones. A checkout's commit is not read: the distribution version is the
+state. Volatile.
 
 =cut
 
@@ -272,7 +282,7 @@ sub add_run {
       unless ref $c eq 'HASH' && defined $c->{case_id};
     croak __PACKAGE__.'->add_run '.$where.': case '.$c->{case_id}.' listed twice'
       if $case{ $c->{case_id} };
-    $case{ $c->{case_id} } = { ( map { $_ => $c->{$_} } qw( case_id title tags tier difficulty weight hard untrusted ) ),
+    $case{ $c->{case_id} } = { ( map { $_ => $c->{$_} } qw( case_id title tags tier difficulty digest weight hard untrusted ) ),
       ( defined $c->{scenario} ? ( scenario => $c->{scenario} ) : () ), repetitions => [] };
     push @order, $c->{case_id};
   }
@@ -325,8 +335,9 @@ not in C<cases>, a repetition given twice or beyond C<repeat>, an object or
 image content anywhere (see L</IMAGES>).
 
 B<Case meta> (the case's own fields, ADR 0005): C<case_id> (required),
-C<title>, C<tags>, C<tier>, C<difficulty>, C<weight>, C<hard>, C<untrusted>. A
-case without results gets C<< repetitions => [] >>.
+C<title>, C<tags>, C<tier>, C<difficulty>, C<digest> (the case's own digest,
+L<Langertha::Holmgang::Suite/case_digests>, k98), C<weight>, C<hard>,
+C<untrusted>. A case without results gets C<< repetitions => [] >>.
 
 B<Result> — the per-repetition interface the runner produces, plain data:
 
@@ -671,7 +682,8 @@ sub from_json {
 Reads a report. Croaks loudly on anything but JSON, on a missing or higher
 C<holmgang_report> version, and on a shape error with the field path: every field
 of format 1 must be present (C<null> where unknown) — except C<difficulty> of a
-case (k57) and C<answer> of a repetition (k90), added to format 1 later, which
+case (k57), C<answer> of a repetition (k90), C<digest> of a case and
+C<perl> and C<platform> of C<generator> (k98), added to format 1 later, which
 read as C<null> where a report lacks them —, booleans must be JSON booleans,
 image content is refused. Fields it does not know are ignored and not kept.
 
@@ -774,7 +786,8 @@ C<case_id> and the repetitions by number. A repetition found in more than one
 report is kept once when it is identical apart from the volatile fields, and
 croaks when it differs; so does a different C<repeat> or case meta for the same
 run, except that a C<difficulty> of C<null> (a report written before the field
-came, k57) takes the other report's value, and so does a repetition's C<answer>
+came, k57) takes the other report's value, and so does a case C<digest> of
+C<null> (k98) and a repetition's C<answer>
 of C<null> (k90) and its C<transcript> of C<null> (kept only on request, k119:
 it takes the other's together with that one's C<redacted> C<transcript>; the
 calls' redactions, C<redacted> C<calls> (k137), are part of the result and

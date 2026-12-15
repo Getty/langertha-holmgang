@@ -271,3 +271,8 @@ Langertha marks not retryable (its hints only stop a repeat, never start one), t
 own timeout (LWP's `500 read timeout`) and the variant's deadline. A 500 is retried now, so
 a target that answers 500 at once costs up to `retries` extra requests per case before
 `--max-consecutive-errors` stops it.
+
+**Amendment 2026-12-15 (k98).** Chosen by the worker. `Suite` gains `case_digests` (case id →
+SHA-256 hex), set by `Loader::load` and `Loader::assemble`; it is the report's
+`cases[].digest` (ADR 0006 amendment k98). `Case` gets no field for it and keeps only its own
+values.

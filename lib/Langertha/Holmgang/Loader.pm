@@ -51,6 +51,14 @@ in a fixed order, so the same files give the same value everywhere — and, for 
 images, each image's file, SHA-256, width and height (k27). A suite without
 images has the digest it had before images existed.
 
+Each case has its own digest too (k98, L<Langertha::Holmgang::Suite/case_digests>):
+SHA-256 over what of F<suite.yaml> reaches the case — C<defaults> and C<tools>,
+as canonical JSON with every value as text, so neither hash order nor how a
+number was written in Perl changes it — and then the case's share of the suite
+digest: its file name and bytes, its generated texts, its images, in the same
+order. A case in the DSL is digested from its export's bytes, as the suite is,
+so a DSL suite and its export have the same case digests.
+
 The fields of F<suite.yaml> and of a case, with an example, are under
 L</SUITE FORMAT 2>.
 
@@ -167,33 +175,67 @@ sub load {
 
   my $sha = Digest::SHA->new(256);
   $sha->add( "suite.yaml\0", $head_bytes, "\0" );
+  my $head_share = $self->_case_head_share($head);
 
   my $cdir = path( $dir, 'cases' );
   $self->_refuse( 'cases', 'directory cases/ missing' ) unless $cdir->is_dir;
   my @files = sort map { $_->basename } grep { $_->basename =~ /\.yaml\z/ && -f $_ } $cdir->children;
   $self->_refuse( 'cases', 'no cases' ) unless @files;
 
-  my @cases;
+  my ( @cases, %case_digests );
   for my $file ( @files ) {
     my $f = 'cases/'.$file;
     my ( $data, $bytes ) = $self->_read_yaml( $dir.'/cases/'.$file, $f );
-    $sha->add( $f."\0", $bytes, "\0" );
-    $self->_digest_generated( $sha, $data, $f, $dir );
+    my @sha = ( $sha, $self->_case_sha($head_share) );
+    $_->add( $f."\0", $bytes, "\0" ) for @sha;
+    $self->_digest_generated( \@sha, $data, $f, $dir );
     my $case = $st->case( $data, file => $file, tools => $suite{tools}, defaults => $suite{defaults}, dir => $dir );
-    $self->_digest_images( $sha, $case, $f );
+    $self->_digest_images( \@sha, $case, $f );
     $self->lint->lint( $case, $f );
+    $case_digests{ $case->id } = $sha[1]->hexdigest;
     push @cases, $case;
   }
-  return Langertha::Holmgang::Suite->new( %suite, cases => \@cases, digest => $sha->hexdigest );
+  return Langertha::Holmgang::Suite->new( %suite, cases => \@cases, digest => $sha->hexdigest,
+    case_digests => \%case_digests );
+}
+
+# the share of the head in every case digest (k98): what of suite.yaml reaches
+# the case -- its defaults and tools -- as canonical JSON with every scalar as
+# text, so neither hash order nor a value's number/text flags change it
+sub _case_head_share {
+  my ( $self, $head ) = @_;
+  my $json = JSON::MaybeXS->new( utf8 => 1, canonical => 1 )->encode(
+    $self->_as_texts( { defaults => $head->{defaults} // {}, tools => $head->{tools} // [] } ) );
+  return Digest::SHA::sha256_hex($json);
+}
+
+# a copy of plain data with every scalar but a boolean as text
+sub _as_texts {
+  my ( $self, $d ) = @_;
+  return ref $d eq 'HASH' ? { map { ( $_ => $self->_as_texts( $d->{$_} ) ) } keys %$d }
+    : ref $d eq 'ARRAY' ? [ map { $self->_as_texts($_) } @$d ]
+    : !defined $d ? undef
+    : JSON::MaybeXS::is_bool($d) ? ( $d ? JSON::MaybeXS::true() : JSON::MaybeXS::false() )
+    : ''.$d;
+}
+
+# a case digest under way: the head's share first, then the same parts the
+# suite digest takes of the case
+sub _case_sha {
+  my ( $self, $head_share ) = @_;
+  my $sha = Digest::SHA->new(256);
+  $sha->add( "suite.yaml: defaults, tools\0", $head_share, "\0" );
+  return $sha;
 }
 
 # the generated texts of a case file, by field, in the digest's fixed order --
-# excerpts from quellen/ (k52) set in first
+# excerpts from quellen/ (k52) set in first; into each digest of the list
 sub _digest_generated {
-  my ( $self, $sha, $data, $f, $dir ) = @_;
+  my ( $self, $shas, $data, $f, $dir ) = @_;
   for my $g ( $self->structure->generated( $data, $f, dir => $dir ) ) {
     my ( $field, $text ) = @$g;
-    $sha->add( $field."\0", Digest::SHA::sha256_hex( Encode::encode( 'UTF-8', $text ) ), "\0" );
+    my $hex = Digest::SHA::sha256_hex( Encode::encode( 'UTF-8', $text ) );
+    $_->add( $field."\0", $hex, "\0" ) for @$shas;
   }
   return;
 }
@@ -201,14 +243,14 @@ sub _digest_generated {
 # images (k27): file, SHA-256 and size per image, in message order; a case
 # without images adds nothing, so its digest is what it was before
 sub _digest_images {
-  my ( $self, $sha, $case, $f ) = @_;
+  my ( $self, $shas, $case, $f ) = @_;
   my $i = 0;
   for my $m ( @{ $case->messages } ) {
     my $j = 0;
     for my $img ( ref $m->{images} eq 'ARRAY' ? @{ $m->{images} } : () ) {
       my $info = $case->image_files->{ $img->{file} };
-      $sha->add( $f.': messages['.$i.'].images['.$j.']'."\0",
-        join( ' ', @{$info}{qw( file sha256 width height )} ), "\0" );
+      my $part = join( ' ', @{$info}{qw( file sha256 width height )} );
+      $_->add( $f.': messages['.$i.'].images['.$j.']'."\0", $part, "\0" ) for @$shas;
       $j++;
     }
     $i++;
@@ -270,8 +312,10 @@ sub assemble {
   my @files = ( [ 'suite.yaml', $yaml ] );
   $sha->add( "suite.yaml\0", $yaml, "\0" );
 
+  my $head_share = $self->_case_head_share($head);
+
   my %seen;
-  my ( @cases, %images, %sources );
+  my ( @cases, %images, %sources, %case_digests );
   # ordered as the export's file names are, which is format 2's load order
   for my $data ( sort { ( $a->{id} // '' ).'.yaml' cmp( $b->{id} // '' ).'.yaml' } @{ $o{cases} || [] } ) {
     my $id = $data->{id} // '';
@@ -282,16 +326,19 @@ sub assemble {
     my $case  = $st->case( $data, field => $field, tools => $suite{tools}, defaults => $suite{defaults}, dir => $o{dir} );
     my $bytes = $self->_export_yaml( $data, $f, $field );
     push @files, [ $f, $bytes ];
-    $sha->add( $f."\0", $bytes, "\0" );
-    $self->_relabel( $field, $f, sub { $self->_digest_generated( $sha, $data, $f, $o{dir} ) } );
-    $self->_digest_images( $sha, $case, $f );
+    my @sha = ( $sha, $self->_case_sha($head_share) );
+    $_->add( $f."\0", $bytes, "\0" ) for @sha;
+    $self->_relabel( $field, $f, sub { $self->_digest_generated( \@sha, $data, $f, $o{dir} ) } );
+    $self->_digest_images( \@sha, $case, $f );
     $self->lint->lint( $case, $field );
+    $case_digests{$id} = $sha[1]->hexdigest;
     $images{ $_->{file} } //= $_->{path} for values %{ $case->image_files };
     $self->_excerpt_sources( \%sources, $data, $o{dir} );
     push @cases, $case;
   }
   $self->_refuse( $label, 'no cases' ) unless @cases;
   return Langertha::Holmgang::Suite->new( %suite, cases => \@cases, digest => $sha->hexdigest,
+    case_digests => \%case_digests,
     _export => { files => \@files, images => \%images, sources => \%sources } );
 }
 
