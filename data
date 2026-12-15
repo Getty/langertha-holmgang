@@ -1,0 +1,28 @@
+---
+claimed_at: 2026-12-15T04:30:33Z
+claimed_by: holmgang-main
+class: standard
+completed: 2026-12-15T04:30:33Z
+created: 2026-12-09T17:29:26Z
+id: 111
+priority: medium
+started: 2026-12-15T03:40:38Z
+status: done
+tags:
+- simulator
+title: 'HTTP/TCP probes: wget ignores application descriptions, https to the own host,
+  /dev/tcp to undeclared ports, more Prometheus endpoints'
+updated: 2026-12-15T04:30:33Z
+---
+
+wget answers only for nginx static files, the monitoring APIs and curl observations. It never consults the http: application descriptions or containers that curl uses, so wget against such an application is a gap. wget https://127.0.0.1/ (with or without --header='Host: ...') is always a gap, and a wget/curl that connects to another device is a gap after a successful connect. > /dev/tcp/127.0.0.1/PORT (and the nc -z equivalent) is a gap whenever any running service has no declared listen port, even if the asked port is clearly free or clearly taken. Prometheus /metrics, /api/v1/status/runtimeinfo|tsdb|buildinfo, /api/v1/alertmanagers and Alertmanager /metrics are gaps; /-/healthy, /-/ready, config, flags, rules, alerts, targets and query are answered. Code: Sim/Linux.pm _wget (no call into Http.pm; https not in the host pattern), _web_cmd, _dev_tcp/_listeners; Sim/Linux/Monitoring.pm http. Overlaps k93 in part. Test idea: one application under http: on 127.0.0.1:8080; wget -qO- and curl -s give the same body; wget over https with a Host header reaches the matching nginx server block; /dev/tcp to a port of a service with declared listen succeeds while another active service has no port.
+
+2026-12-15 03:51 sim-worker: started in worktree branch k111-probes. Captured real GNU Wget 1.21.3 (Debian bookworm, GnuTLS) output in a networkless container: Connecting lines (IP: 'Connecting to H:P...', name: 'Resolving H (H)... IP' + 'Connecting to H (H)|IP|:P...'), exit 4 network / 5 TLS verify / 8 HTTP error, GnuTLS verify lines (not trusted / doesn't have a known issuer / has expired / is not yet activated / signer was not a CA, then 'The certificate has expired' / 'has not yet been activated' / 'owner does not match hostname'), WARNING instead of ERROR with --no-check-certificate, -O FILE is truncated to 0 bytes on any failure, --spider 404 'Remote file does not exist -- broken link!!!'. Plan: wget asks Http::request (http: apps, containers, nginx model) like curl; remote only after _tcp_probe says open (firewall); falls back to the existing paths where Http knows no listener.
+
+2026-12-15 04:07 sim-worker: implemented in worktree k111-probes (uncommitted). wget asks Linux::Http like curl (apps under http:, containers, nginx model, other device after open connect) with GNU Wget 1.21.3 output (verified in a --network none container): Connecting/Resolving lines, ERROR nnn rc 8, network rc 4, TLS rc 5 with GnuTLS messages, --no-check-certificate WARNING, -O file emptied on failure, .N suffix, redirects. Linux::_curl to another device answers via Http when the target describes the port. _listeners: http: apps listen while their service runs; that service counts as declared; more Debian daemons without TCP listener; exec basename for default ports. Prometheus /api/v1/alertmanagers from static_configs. Stay gaps: /metrics, buildinfo, runtimeinfo, tsdb (no version/numbers in state), -nv and other unknown wget options, size/progress lines not shown. Tests: new t/sim/http_probes.t 38/42 red on main -> 48/48 green; prove -lr t/sim/ t/world_wget.t green after updating two busybox-format wget assertions (linux_messung.t, linux_closed_world.t) to the real format.
+
+2026-12-15 04:07 sim-worker drift found (not fixed, outside scope): ss does not list http: apps; active .socket units are skipped as non-listening in _listeners; SVC_PORT has systemd-resolved => [] although it listens on 127.0.0.53:53; wget noname prints one line instead of stamp + 'Resolving x (x)... failed: Name or service not known.'; old nginx-static wget path writes -O over an existing file instead of .1 and does not empty it on failure; Monitoring refused path prints 'failed: Connection refused.' without stamp/Connecting and without rc 4; Linux.pm POD still says /dev/tcp is always a gap; ADR 0013 consequence about wrong 'Connection refused' is obsolete. Rejected rule: 'non-root service cannot bind <1024' (file caps, ip_unprivileged_port_start, root-then-drop daemons) - stays gap.
+
+2026-12-15 04:16 Commit 3040f3d (rebased auf 5c32426); Vollsuite grün: Files=130, Tests=4396, PASS; übersprungen nur die drei Env-Dateien. ADR 0013 ergänzt. Altfehler in k130. Wartet auf ff-Merge.
+
+2026-12-15 04:30 Commit 3040f3d auf main (ff); Vollsuite grün 131/4401 auf 43dbbd3; Altfehler in k130
